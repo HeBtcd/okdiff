@@ -1,0 +1,16 @@
+{
+  "name": "okdiff",
+  "version": "0.1.0",
+  "description": "Oklab deltaE pixel differ — odiff-compatible surface, no deps",
+  "type": "module",
+  "main": "compare.mjs",
+  "bin": { "okdiff": "./cli.mjs" },
+  "exports": {
+    ".": "./compare.mjs",
+    "./png": "./png.mjs",
+    "./oklab": "./oklab.mjs"
+  },
+  "scripts": { "test": "node --test" },
+  "license": "MIT",
+  "engines": { "node": ">=18" }
+}
