@@ -59,4 +59,4 @@ try {
   process.exit(2);
 }
 if (flags["--json"]) console.log(JSON.stringify(results.length === 1 ? results[0] : results));
-process.exit(ok ? 0 : 1);
+process.exit(ok ? 0 : 1);

@@ -1,5 +1,3 @@
-// Oklab (Björn Ottosson, 2020): sRGB -> linear -> LMS -> Oklab; deltaE is the
-// Euclidean distance in that space (~perceptually uniform, 1.0 = black↔white).
 export const srgbToLinear = (c) => {
   c /= 255;
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
@@ -18,7 +16,6 @@ export const linearToOklab = (r, g, b) => {
 
 export const pixelToOklab = (data, i) => {
   const a = data[i + 3] / 255;
-  // composite over white so transparent diffs can't hide
   const r = srgbToLinear(data[i] * a + 255 * (1 - a));
   const g = srgbToLinear(data[i + 1] * a + 255 * (1 - a));
   const b = srgbToLinear(data[i + 2] * a + 255 * (1 - a));
@@ -28,4 +25,4 @@ export const pixelToOklab = (data, i) => {
 export const deltaE = (p, q) => {
   const dL = p[0] - q[0], da = p[1] - q[1], db = p[2] - q[2];
   return Math.sqrt(dL * dL + da * da + db * db);
-};
+};

@@ -1,5 +1,3 @@
-// Minimal PNG codec: 8-bit, non-interlaced, color types 2 (RGB) and 6 (RGBA).
-// Anything else is a loud failure — silent approximation is worse than refusal.
 import zlib from "node:zlib";
 
 const SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -102,4 +100,4 @@ export function encodePng({ width, height, data }) {
   ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8; ihdr[9] = 6;
   return Buffer.concat([SIG, chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw, { level: 9 })), chunk("IEND", Buffer.alloc(0))]);
-}
+}

@@ -1,5 +1,3 @@
-// okdiff comparator — odiff-compatible result shape, Oklab deltaE distance,
-// antialiasing exclusion ported from pixelmatch (evaluated on Oklab L).
 import fs from "node:fs";
 import { decodePng, encodePng } from "./png.mjs";
 import { pixelToOklab } from "./oklab.mjs";
@@ -10,7 +8,6 @@ const sameColor = (data, a, b) =>
   data[a] === data[b] && data[a + 1] === data[b + 1] &&
   data[a + 2] === data[b + 2] && data[a + 3] === data[b + 3];
 
-// >2 identical-colour neighbours (pixelmatch hasManySiblings)
 const hasManySiblings = (img, x1, y1) => {
   const x0 = Math.max(x1 - 1, 0), y0 = Math.max(y1 - 1, 0);
   const x2 = Math.min(x1 + 1, img.width - 1), y2 = Math.min(y1 + 1, img.height - 1);
@@ -23,9 +20,6 @@ const hasManySiblings = (img, x1, y1) => {
   return false;
 };
 
-// pixelmatch's AA test, luminance read as Oklab L: the pixel is AA when its L
-// is an extremum of the neighbourhood and that extremum pixel is a flat-area
-// sibling cluster in BOTH images.
 const antialiased = (img, x1, y1, img2) => {
   const x0 = Math.max(x1 - 1, 0), y0 = Math.max(y1 - 1, 0);
   const x2 = Math.min(x1 + 1, img.width - 1), y2 = Math.min(y1 + 1, img.height - 1);
@@ -53,8 +47,6 @@ const toLabs = (img) => {
   return labs;
 };
 
-// odiff-compatible surface: compare(a, b, diffPath, { antialiasing, threshold }).
-// antialiasing: true → detect and exclude AA residue (odiff semantics; default off).
 export function compare(srcA, srcB, diffPath, { threshold = 0.1, antialiasing = false } = {}) {
   const A = load(srcA), B = load(srcB);
   const w = Math.max(A.width, B.width), h = Math.max(A.height, B.height);
@@ -103,4 +95,4 @@ export function compare(srcA, srcB, diffPath, { threshold = 0.1, antialiasing = 
     aaIgnored: aaCount,
     reason: !sameSize ? "dimensions differ" : diffCount ? `${diffCount} pixels differ` : null,
   };
-}
+}
