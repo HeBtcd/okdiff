@@ -10,7 +10,6 @@ pub const Config = struct {
     b: []const u8 = "",
     diff_out: ?[]const u8 = null,
     diff_dir: ?[]const u8 = null,
-    /// null → counted set = every non-identical pixel (no implicit cutoff)
     threshold: ?f32 = null,
     metric: color.Metric = .oklab,
     antialiasing: bool = false,
@@ -21,9 +20,8 @@ pub const Config = struct {
     diff_lines: bool = false,
     diff_cols: bool = false,
     ignore: std.array_list.Managed(diff.Region),
-    /// file mode: output file path; dir mode: directory for <stem>.delta files
     delta_bin: ?[]const u8 = null,
-    threads: u32 = 0, // 0 → auto (cpu count)
+    threads: u32 = 0,
     server: bool = false,
     png_level: flate.Compress.Options = flate.Compress.Options.fastest,
     allocator: std.mem.Allocator,

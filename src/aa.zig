@@ -24,8 +24,6 @@ fn hasManySiblingsWithSameColor(img: *const Image, x: u32, y: u32) bool {
     return zeroes >= 3;
 }
 
-/// pixelmatch/odiff-style antialiasing detection on a 3x3 neighborhood.
-/// Brightness = Oklab L (signed delta vs center pixel).
 pub fn detect(img: *const Image, x: u32, y: u32, img2: *const Image) bool {
     const x0 = if (x > 0) x - 1 else 0;
     const y0 = if (y > 0) y - 1 else 0;

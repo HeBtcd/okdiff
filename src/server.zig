@@ -21,8 +21,6 @@ const Request = struct {
     ignoreRegions: ?[]const diff_mod.Region = null,
 };
 
-/// JSON-lines server: one request per line on stdin, one response per line on
-/// stdout. Responses carry raw measurements — match/differ is the caller's call.
 pub fn run(io: std.Io, out: *std.Io.Writer, cfg: *const cli.Config) !void {
     var stdin_buf: [4096]u8 = undefined;
     var stdin_reader = std.Io.File.stdin().reader(io, &stdin_buf);

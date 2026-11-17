@@ -5,7 +5,6 @@ const io_mod = @import("io.zig");
 const server = @import("server.zig");
 const Image = @import("image.zig").Image;
 
-/// Measured state for one pair. No verdicts: `ok`/`match` do not exist here.
 const PairReport = struct {
     stem: []const u8 = "",
     base_w: u32 = 0,
@@ -185,7 +184,6 @@ fn dirMode(
     try collectPngs(allocator, io, cfg.a, &map_a);
     try collectPngs(allocator, io, cfg.b, &map_b);
 
-    // pair by stem, deterministic order
     var stems = std.array_list.Managed([]const u8).init(allocator);
     var it = map_a.iterator();
     while (it.next()) |e| {
@@ -197,7 +195,6 @@ fn dirMode(
         }
     }.lt);
 
-    // set-difference membership — reported as data, not a failure condition
     var only_a = std.array_list.Managed([]const u8).init(allocator);
     var only_b = std.array_list.Managed([]const u8).init(allocator);
     var orphan_it = map_a.iterator();
@@ -262,7 +259,6 @@ fn dirMode(
                 if (cfg_.delta_bin) |dd| {
                     delta_path = std.fmt.allocPrint(arena, "{s}/{s}.delta", .{ dd, stem }) catch null;
                 }
-                // pair-level parallelism already saturates cores; single-band compare
                 var pair_cfg = cfg_.*;
                 pair_cfg.threads = 1;
                 var rep = comparePair(arena, io_, path_a, path_b, diff_path, delta_path, &pair_cfg);
@@ -336,7 +332,6 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(2);
     };
 
-    // help/version short-circuit before full parse so they print clean output
     for (argv[1..]) |a| {
         if (std.mem.eql(u8, a, "--version")) {
             try out.print("okdiff {s}\n", .{cli.version});

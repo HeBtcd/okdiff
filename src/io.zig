@@ -3,8 +3,6 @@ const Image = @import("image.zig").Image;
 const png = @import("png.zig");
 const mmap_mod = @import("mmap.zig");
 
-/// Simple spinlock-guarded allocator for parallel decodes
-/// (odiff pattern; contention is two threads, a handful of allocs).
 const LockingAllocator = struct {
     child: std.mem.Allocator,
     locked: std.atomic.Value(bool) = .init(false),
@@ -65,7 +63,6 @@ const LoadResult = struct {
     err: ?anyerror = null,
 };
 
-/// Decode two images on two threads.
 pub fn loadTwoImages(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -105,7 +102,6 @@ pub fn loadTwoImages(
     return .{ .base = ra.image.?, .comp = rb.image.? };
 }
 
-/// Encode image to PNG and write to path.
 pub fn savePng(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -120,8 +116,6 @@ pub fn savePng(
     try file.writeStreamingAll(io, bytes);
 }
 
-/// Raw per-pixel delta field: u32 w + u32 h (LE) + w*h f32 LE.
-/// NaN = unmeasured (ignored region or no counterpart pixel).
 pub fn saveDeltaBin(io: std.Io, deltas: []const f32, w: u32, h: u32, path: []const u8) !void {
     const file = try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true });
     defer file.close(io);

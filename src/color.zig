@@ -3,22 +3,17 @@ const std = @import("std");
 pub const Metric = enum { oklab, yiq };
 
 pub const OKLAB_MAX_DELTA2: f32 = 1.0;
-/// Max of the weighted YIQ² delta (odiff/pixelmatch convention:
-/// `maxDelta = 35215 * threshold^2` — the constant is already squared).
 pub const YIQ_MAX_DELTA2: f32 = 35215.0;
 
 const LN2: f32 = 0.6931471805599453;
-const INV_LN2_2: f32 = 2.0 / 0.6931471805599453; // 2/ln2 for log2 via atanh series
+const INV_LN2_2: f32 = 2.0 / 0.6931471805599453;
 
-/// exp2(x) on x ∈ [-140, 1]: floor-split + degree-7 poly for 2^r, r∈[0,1).
-/// Max abs error ~1.3e-6 on the polynomial part.
 fn exp2v(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     const i_f = @floor(x);
     var i: @Vector(N, i32) = @intFromFloat(i_f);
     i = @max(i, @as(@Vector(N, i32), @splat(-126)));
     const r = x - @as(@Vector(N, f32), @floatFromInt(i));
 
-    // 2^r Taylor coefficients (ln2^k / k!), Horner.
     var p: @Vector(N, f32) = @splat(1.5252733804059841e-5);
     p = p * r + @as(@Vector(N, f32), @splat(0.00015403530393381608));
     p = p * r + @as(@Vector(N, f32), @splat(0.0013333558146428443));
@@ -33,8 +28,6 @@ fn exp2v(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     return p * scale;
 }
 
-/// log2(x) for x > 0, accurate to ~1.5e-7 absolute.
-/// x = m·2^e with m∈[1,2); log2(m) via atanh series in y=(m-1)/(m+1)∈[0,1/3).
 fn log2v(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     const bits: @Vector(N, u32) = @bitCast(x);
     const e_bits: @Vector(N, i32) = @bitCast(bits >> @splat(23));
@@ -46,7 +39,6 @@ fn log2v(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     const y = (m - one) / (m + one);
     const s = y * y;
 
-    // log2(1+t) = (2/ln2)·(y + y³/3 + y⁵/5 + ... + y¹³/13), odd powers via s = y².
     var p: @Vector(N, f32) = @splat(1.0 / 13.0);
     p = p * s + @as(@Vector(N, f32), @splat(1.0 / 11.0));
     p = p * s + @as(@Vector(N, f32), @splat(1.0 / 9.0));
@@ -58,8 +50,6 @@ fn log2v(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     return @as(@Vector(N, f32), @floatFromInt(e)) + y * p * @as(@Vector(N, f32), @splat(INV_LN2_2));
 }
 
-/// cbrt(x) for x ∈ [0,1]: bit-hack seed + 2 Halley iterations (f32-exact for
-/// our purposes; x==0 handled by select).
 fn cbrtv(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     const bits: @Vector(N, u32) = @bitCast(x);
     const seed: @Vector(N, f32) = @bitCast(bits / @as(@Vector(N, u32), @splat(3)) + @as(@Vector(N, u32), @splat(0x2A51067F)));
@@ -71,7 +61,6 @@ fn cbrtv(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     return @select(f32, x == @as(@Vector(N, f32), @splat(0.0)), @as(@Vector(N, f32), @splat(0.0)), y);
 }
 
-/// srgb-encoded channel (0..1 float, already alpha-blended) → linear.
 fn srgbToLinearV(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     const inv255: @Vector(N, f32) = @splat(1.0 / 255.0);
     const lo = x * inv255 * @as(@Vector(N, f32), @splat(255.0 / 12.92)) * inv255;
@@ -80,7 +69,6 @@ fn srgbToLinearV(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     return @select(f32, x * inv255 <= @as(@Vector(N, f32), @splat(0.04045)), lo, hi);
 }
 
-/// White-blended srgb u32 pixels → Oklab {L, a, b} (vector, all-FMA path).
 fn toLabV(comptime N: usize, px: @Vector(N, u32)) [3]@Vector(N, f32) {
     const bmask: @Vector(N, u32) = @splat(0xFF);
     const c_r: @Vector(N, f32) = @floatFromInt(px & bmask);
@@ -90,7 +78,6 @@ fn toLabV(comptime N: usize, px: @Vector(N, u32)) [3]@Vector(N, f32) {
 
     const alpha = c_a * @as(@Vector(N, f32), @splat(1.0 / 255.0));
     const white: @Vector(N, f32) = @splat(255.0);
-    // blend channel onto white: 255 + (c - 255)·α  (== odiff blendChannelWhite)
     const br = white + (c_r - white) * alpha;
     const bg = white + (c_g - white) * alpha;
     const bb = white + (c_b - white) * alpha;
@@ -122,7 +109,6 @@ fn toLabV(comptime N: usize, px: @Vector(N, u32)) [3]@Vector(N, f32) {
     };
 }
 
-/// Squared Oklab deltaE per lane.
 pub fn deltaE2OklabV(comptime N: usize, pa: @Vector(N, u32), pb: @Vector(N, u32)) @Vector(N, f32) {
     const a = toLabV(N, pa);
     const b = toLabV(N, pb);
@@ -132,7 +118,6 @@ pub fn deltaE2OklabV(comptime N: usize, pa: @Vector(N, u32), pb: @Vector(N, u32)
     return dl * dl + da * da + db * db;
 }
 
-/// Squared YIQ delta per lane (odiff metric; max = 35215).
 pub fn deltaE2YiqV(comptime N: usize, pa: @Vector(N, u32), pb: @Vector(N, u32)) @Vector(N, f32) {
     const bmask: @Vector(N, u32) = @splat(0xFF);
     const white: @Vector(N, f32) = @splat(255.0);
@@ -164,7 +149,6 @@ fn yiqOf(comptime N: usize, px: @Vector(N, u32), bmask: @Vector(N, u32), white: 
     };
 }
 
-/// Squared delta for a vector of pixel pairs under the chosen metric.
 pub fn deltaE2V(comptime N: usize, metric: Metric, pa: @Vector(N, u32), pb: @Vector(N, u32)) @Vector(N, f32) {
     return switch (metric) {
         .oklab => deltaE2OklabV(N, pa, pb),
@@ -179,7 +163,6 @@ pub fn maxDelta2(metric: Metric) f32 {
     };
 }
 
-// ---- scalar helpers (AA detection, tests) ----
 
 fn srgbToLinearS(c: f64) f64 {
     const x = c / 255.0;
@@ -190,7 +173,6 @@ fn blendChannelS(c: f64, a: f64) f64 {
     return 255.0 + (c - 255.0) * a;
 }
 
-/// Scalar Oklab for one u32 pixel (alpha-blended onto white).
 pub fn labOf(px: u32) [3]f64 {
     const a = @as(f64, @floatFromInt((px >> 24) & 0xFF)) / 255.0;
     const r = srgbToLinearS(blendChannelS(@floatFromInt(px & 0xFF), a));
@@ -206,12 +188,10 @@ pub fn labOf(px: u32) [3]f64 {
     };
 }
 
-/// Lightness used by AA detection (Oklab L).
 pub fn lightness(px: u32) f64 {
     return labOf(px)[0];
 }
 
-/// Scalar squared deltaE (reference implementation for tests).
 pub fn deltaE2Scalar(px_a: u32, px_b: u32) f64 {
     const a = labOf(px_a);
     const b = labOf(px_b);
@@ -221,7 +201,6 @@ pub fn deltaE2Scalar(px_a: u32, px_b: u32) f64 {
     return dl * dl + da * da + db * db;
 }
 
-/// YIQ brightness delta (signed), scalar — kept for parity checks vs odiff.
 pub fn yiqBrightnessDelta(px_a: u32, px_b: u32) f64 {
     const ya = yOf(px_a);
     const yb = yOf(px_b);
@@ -245,7 +224,6 @@ test "vector Oklab deltaE2 matches scalar reference" {
         pa[i] = 0xFF000000 | (((x * 37 + 11) & 0xFF) << 16) | (((x * 91 + 7) & 0xFF) << 8) | ((x * 53 + 3) & 0xFF);
         pb[i] = 0xFF000000 | (((x * 29 + 5) & 0xFF) << 16) | (((x * 41 + 13) & 0xFF) << 8) | ((x * 71 + 1) & 0xFF);
     }
-    // include alpha variants (premultiply-over-white path)
     if (N >= 4) {
         pa[N - 1] = 0x80808080;
         pb[N - 1] = 0x40404040;

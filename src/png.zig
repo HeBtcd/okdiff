@@ -18,7 +18,6 @@ pub const DecodeError = error{
     Corrupt,
 };
 
-// ---------- decode ----------
 
 const Ihdr = struct {
     width: u32,
@@ -50,7 +49,6 @@ fn paeth(a: u8, b: u8, c: u8) u8 {
     return if (pa <= pb and pa <= pc) a else if (pb <= pc) b else c;
 }
 
-/// recon_buf[0..stride] must be zeros (guard row); image rows live at recon_buf[stride..].
 fn unfilter(recon: []u8, recon_buf: []u8, raw: []const u8, stride: usize, bpp: usize, height: usize) !void {
     var y: usize = 0;
     while (y < height) : (y += 1) {
@@ -105,9 +103,6 @@ fn readBits(row: []const u8, index: usize, depth: u8) u8 {
     return (byte >> shift) & mask;
 }
 
-/// Decode a PNG buffer to RGBA8 (`u32` = 0xAABBGGRR).
-/// Supports color types 0/2/3/4/6, bit depths 1/2/4/8/16, tRNS.
-/// Adam7 interlace is rejected.
 pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
     if (data.len < 8 or !std.mem.eql(u8, data[0..8], &SIG)) return DecodeError.BadSignature;
 
@@ -196,8 +191,6 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
     var dec = flate.Decompress.init(&input_reader, .zlib, dbuf);
     dec.reader.readSliceAll(raw) catch return DecodeError.Corrupt;
 
-    // recon keeps a zeroed guard row at [0..stride) so filter predictors
-    // reading "previous row" for y==0 see zeros without special-casing.
     const recon_buf = try allocator.alloc(u8, (height + 1) * stride);
     defer allocator.free(recon_buf);
     @memset(recon_buf[0..stride], 0);
@@ -207,14 +200,12 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
     const pixels = try allocator.alignedAlloc(u32, .of(u32), w * height);
     errdefer allocator.free(pixels);
 
-    // Fast path: RGBA8 == memory order, plain copy.
     if (h.color_type == 6 and h.bit_depth == 8) {
         const bytes: []u8 = @ptrCast(pixels);
         @memcpy(bytes, recon);
         return .{ .width = h.width, .height = h.height, .data = pixels.ptr, .len = pixels.len };
     }
 
-    // Palette LUT for color type 3 (with tRNS alpha).
     var pal: [256]u32 = undefined;
     if (h.color_type == 3) {
         const pl = plte orelse return DecodeError.Corrupt;
@@ -246,7 +237,7 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
         const out_row = pixels[y * w .. (y + 1) * w];
         for (0..w) |x| {
             out_row[x] = switch (h.color_type) {
-                6 => blk: { // RGBA 16-bit
+                6 => blk: {
                     const s = x * 8;
                     const r: u32 = row[s];
                     const g: u32 = row[s + 2];
@@ -254,7 +245,7 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
                     const a: u32 = row[s + 6];
                     break :blk (a << 24) | (b << 16) | (g << 8) | r;
                 },
-                4 => blk: { // gray+alpha
+                4 => blk: {
                     if (h.bit_depth == 8) {
                         const s = x * 2;
                         const g: u32 = row[s];
@@ -267,7 +258,7 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
                         break :blk (a << 24) | (g << 16) | (g << 8) | g;
                     }
                 },
-                2 => blk: { // RGB (+tRNS)
+                2 => blk: {
                     if (h.bit_depth == 8) {
                         const s = x * 3;
                         var a: u32 = 0xFF;
@@ -288,7 +279,7 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
                     }
                 },
                 3 => pal[readBits(row, x, h.bit_depth)],
-                else => blk: { // gray
+                else => blk: {
                     if (h.bit_depth == 8) {
                         const g: u32 = row[x];
                         var a: u32 = 0xFF;
@@ -316,7 +307,6 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
     return .{ .width = h.width, .height = h.height, .data = pixels.ptr, .len = pixels.len };
 }
 
-// ---------- encode ----------
 
 fn writeChunk(out: *std.array_list.Managed(u8), ctype: *const [4]u8, body: []const u8) !void {
     var hdr: [8]u8 = undefined;
@@ -332,7 +322,6 @@ fn writeChunk(out: *std.array_list.Managed(u8), ctype: *const [4]u8, body: []con
     try out.appendSlice(&cbuf);
 }
 
-/// Encode an RGBA8 image to PNG. Filter 0 scanlines + zlib at `level`.
 pub fn encode(allocator: std.mem.Allocator, img: Image, level: flate.Compress.Options) ![]u8 {
     const stride = @as(usize, img.width) * 4;
     const raw_len = @as(usize, img.height) * (stride + 1);
@@ -378,24 +367,20 @@ pub fn encode(allocator: std.mem.Allocator, img: Image, level: flate.Compress.Op
 }
 
 test "readBits extracts packed indices" {
-    // depth 1: 0b10110000 → 1,0,1,1,0,0,0,0
     const r1 = [_]u8{0b10110000};
     try std.testing.expectEqual(@as(u8, 1), readBits(&r1, 0, 1));
     try std.testing.expectEqual(@as(u8, 0), readBits(&r1, 1, 1));
     try std.testing.expectEqual(@as(u8, 1), readBits(&r1, 2, 1));
     try std.testing.expectEqual(@as(u8, 1), readBits(&r1, 3, 1));
     try std.testing.expectEqual(@as(u8, 0), readBits(&r1, 4, 1));
-    // depth 2: 0b01101100 → 01,10,11,00
     const r2 = [_]u8{0b01101100};
     try std.testing.expectEqual(@as(u8, 1), readBits(&r2, 0, 2));
     try std.testing.expectEqual(@as(u8, 2), readBits(&r2, 1, 2));
     try std.testing.expectEqual(@as(u8, 3), readBits(&r2, 2, 2));
     try std.testing.expectEqual(@as(u8, 0), readBits(&r2, 3, 2));
-    // depth 4: 0xAB → A,B
     const r4 = [_]u8{0xAB};
     try std.testing.expectEqual(@as(u8, 0xA), readBits(&r4, 0, 4));
     try std.testing.expectEqual(@as(u8, 0xB), readBits(&r4, 1, 4));
-    // depth 8: whole byte
     const r8 = [_]u8{0xCD};
     try std.testing.expectEqual(@as(u8, 0xCD), readBits(&r8, 0, 8));
 }

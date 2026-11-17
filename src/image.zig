@@ -1,6 +1,5 @@
 const std = @import("std");
 
-/// Pixel format: u32 = 0xAABBGGRR (r in low byte), matching odiff's Image.
 pub const Image = extern struct {
     data: [*]u32,
     len: usize,
@@ -34,14 +33,12 @@ pub const Image = extern struct {
         return .{ .width = self.width, .height = self.height, .data = data.ptr, .len = data.len };
     }
 
-    /// Grayscale luminance faded toward white (odiff --diff-overlay semantics,
-    /// but with correct channel extraction: r is the low byte).
     pub fn makeWithWhiteOverlay(self: *const Image, factor: f32, allocator: std.mem.Allocator) !Image {
         const data = try allocator.alloc(u32, self.len);
 
-        const R_COEFF: u32 = 19595; // 0.29889531 * 65536
-        const G_COEFF: u32 = 38469; // 0.58662247 * 65536
-        const B_COEFF: u32 = 7504; //  0.11448223 * 65536
+        const R_COEFF: u32 = 19595;
+        const G_COEFF: u32 = 38469;
+        const B_COEFF: u32 = 7504;
         const shade: u32 = @intFromFloat(factor * 255);
         const inv_shade: u32 = 255 - shade;
         const white_contrib: u32 = shade * 255;

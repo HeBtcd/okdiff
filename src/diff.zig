@@ -7,45 +7,31 @@ pub const Region = struct { x1: u32, y1: u32, x2: u32, y2: u32 };
 
 pub const Options = struct {
     metric: color.Metric = .oklab,
-    /// null → counted set = every non-identical pixel; set → counted = delta > t.
     threshold: ?f32 = null,
-    /// Count counted-set pixels matching the AA heuristic (reported, never removed).
     antialiasing: bool = false,
     diff_pixel: u32 = 0xFF0000FF,
     aa_pixel: ?u32 = null,
-    /// null → no diff image; copy/mask/overlay paint the counted set,
-    /// delta_map emits per-pixel normalized delta (no thresholding).
     output: ?OutputMode = .copy,
     diff_lines: bool = false,
     diff_cols: bool = false,
     ignore_regions: []const Region = &.{},
-    /// emit raw f32 delta field on Result.deltas (lossless, unquantized)
     delta_dump: bool = false,
     threads: u32 = 1,
 };
 
 pub const OutputMode = union(enum) { copy, mask, overlay: f32, delta_map: f32 };
 
-/// Pure measurements — no verdicts. Callers derive match/diff percentages.
 pub const Result = struct {
-    /// byte-equal pixels in the overlap region (outside ignored areas)
     identical: u64 = 0,
-    /// byte-differing pixels in the overlap region (outside ignored areas)
     nonidentical: u64 = 0,
-    /// base-area pixels inside ignored regions (excluded domain, measured or not)
     ignored: u64 = 0,
-    /// nonidentical pixels with delta > threshold; only valid when -t given
     over_threshold: u64 = 0,
-    /// counted-set pixels matching the AA heuristic; only valid when --aa
     aa_like: u64 = 0,
-    /// byte-differing overlap pixels inside ignored regions (subset of ignored)
     ignored_diff: u64 = 0,
-    /// pixels present on one side only (outside the overlap)
     overhang_base: u64 = 0,
     overhang_base_opaque: u64 = 0,
     overhang_comp: u64 = 0,
     overhang_comp_opaque: u64 = 0,
-    /// per-base-pixel metric delta; NaN where unmeasured (ignored / no counterpart)
     deltas: ?[]f32 = null,
     output: ?Image = null,
     lines: []u32 = &.{},
@@ -55,7 +41,6 @@ pub const Result = struct {
 const IgnoreRanges = struct {
     ranges: []u64,
 
-    /// Unroll regions to per-row u64 (end<<32 | start) pixel-offset ranges.
     fn build(alloc: std.mem.Allocator, width: u32, regions: []const Region) !?IgnoreRanges {
         if (regions.len == 0) return null;
         var total: usize = 0;
@@ -74,7 +59,6 @@ const IgnoreRanges = struct {
         return .{ .ranges = packed_ranges };
     }
 
-    /// |D ∩ overlap| — domain pixels inside the min_w×min_h overlap, by geometry.
     fn overlapPx(self: *const IgnoreRanges, width: u32, min_w: u32, min_h: u32) u64 {
         var n: u64 = 0;
         for (self.ranges) |r| {
@@ -123,7 +107,6 @@ const BandResult = struct {
     lines: std.array_list.Managed(u32),
     cols: ?[]u64 = null,
 
-    /// Rows are visited in non-decreasing order within a band; keep lines unique.
     fn appendLine(self: *BandResult, y: u32) void {
         const n = self.lines.items.len;
         if (n > 0 and self.lines.items[n - 1] == y) return;
@@ -140,10 +123,8 @@ const Ctx = struct {
     delta_scale: f32,
     ignore: ?IgnoreRanges,
     opts: *const Options,
-    /// null → counted set = every non-identical pixel
     thr2: ?f32,
     max_d2: f32,
-    /// true when nothing per-pixel but byte-equality is needed (SIMD popcount path)
     count_only: bool,
     allocator: std.mem.Allocator,
 };
@@ -212,7 +193,6 @@ fn sameLayoutBand(ctx: *const Ctx, p0: usize, p1: usize, res: *BandResult) void 
 
     var off = p0;
     if (ctx.count_only) {
-        // No threshold/AA/map/lines/ignore — pure byte-equality popcount.
         while (off + N <= p1) : (off += N) {
             const va: @Vector(N, u32) = base_data[off..][0..N].*;
             const vb: @Vector(N, u32) = comp_data[off..][0..N].*;
@@ -267,11 +247,6 @@ fn countOpaqueSlice(data: [*]const u32, n: usize) u64 {
 
 const Overhang = struct { area: u64 = 0, opaque_px: u64 = 0 };
 
-/// Measure an overhang span: total pixels present on that side + how many are
-/// non-transparent. Overhang pixels are NOT part of the counted set — they are
-/// reported separately so callers decide whether one-sided pixels differ.
-/// `off0`/`is_base` apply the ignored domain (base coordinates) and mark the
-/// delta map unmeasured for base-side spans.
 fn countOverhang(ctx: *const Ctx, data: [*]const u32, n: usize, off0: usize, is_base: bool, res: *BandResult) Overhang {
     if (is_base) {
         if (ctx.delta_map) |dm| @memset(dm.data[off0 .. off0 + n], 0);
@@ -329,7 +304,6 @@ fn layoutBand(ctx: *const Ctx, y0: u32, y1: u32, res: *BandResult) void {
                     processDeltaLane(ctx, base_row + x, comp_row + x, d2[0], res);
                 }
             }
-            // overhang columns: present on one side only — measured separately
             if (base.width > comp.width) {
                 const o = countOverhang(ctx, base.data + base_row + comp.width, base.width - comp.width, base_row + comp.width, true, res);
                 res.overhang_a += o.area;
@@ -354,7 +328,6 @@ fn layoutBand(ctx: *const Ctx, y0: u32, y1: u32, res: *BandResult) void {
     }
 }
 
-/// Merge per-band line lists (already ordered by band) and col bitsets.
 fn mergeResults(
     allocator: std.mem.Allocator,
     bands: []BandResult,
@@ -432,7 +405,6 @@ pub fn compare(
         switch (mode) {
             .delta_map => |f| {
                 delta_map = try base.makeBlank(allocator);
-                // opaque zero = measured delta 0; unmeasured px written alpha 0 later
                 @memset(delta_map.?.data[0 .. @as(usize, base.width) * base.height], 0xFF000000);
                 delta_scale = f;
             },
@@ -447,7 +419,6 @@ pub fn compare(
     var deltas: ?[]f32 = null;
     if (options.delta_dump) {
         deltas = try allocator.alloc(f32, @as(usize, base.width) * base.height);
-        // 0 = measured delta zero; unmeasured areas overwritten with NaN below
         @memset(deltas.?, 0);
     }
 
@@ -472,8 +443,6 @@ pub fn compare(
         .allocator = allocator,
     };
 
-    // ignored domain ∩ base area is unmeasured — mark it out regardless of
-    // whether its pixels are equal (equal ignored px never reach processDeltaLane)
     if (ignore) |*ig| {
         const area_end: usize = @as(usize, base.width) * base.height;
         for (ig.ranges) |r| {
@@ -572,7 +541,7 @@ test "single pixel diff counted with lines and cols" {
     var b: [64]u32 = undefined;
     var ia = testImage(8, 8, &a);
     var ib = testImage(8, 8, &b);
-    ib.data[3 * 8 + 5] = 0xFF000000; // (5,3): white → black
+    ib.data[3 * 8 + 5] = 0xFF000000;
     const r = try compare(&ia, &ib, .{ .threshold = 0.1, .diff_lines = true, .diff_cols = true }, alloc);
     try std.testing.expectEqual(@as(u64, 1), r.nonidentical);
     try std.testing.expectEqual(@as(u64, 1), r.over_threshold);
@@ -590,11 +559,9 @@ test "ignore region reported separately, not as identical" {
     const r = try compare(&ia, &ib, .{
         .ignore_regions = &.{.{ .x1 = 4, .y1 = 2, .x2 = 6, .y2 = 4 }},
     }, alloc);
-    // domain = 3 cols × 3 rows = 9 px; 1 differs inside it
     try std.testing.expectEqual(@as(u64, 0), r.nonidentical);
     try std.testing.expectEqual(@as(u64, 9), r.ignored);
     try std.testing.expectEqual(@as(u64, 1), r.ignored_diff);
-    // measured-domain equals: 64 − 9 domain − 0 differing = 55
     try std.testing.expectEqual(@as(u64, 55), r.identical);
 }
 
@@ -602,10 +569,9 @@ test "layout difference measured as overhang" {
     const alloc = std.testing.allocator;
     var a: [64]u32 = undefined;
     var b: [50]u32 = undefined;
-    var ia = testImage(8, 8, &a); // 8x8
-    var ib = testImage(10, 5, &b); // 10x5
+    var ia = testImage(8, 8, &a);
+    var ib = testImage(10, 5, &b);
     const r = try compare(&ia, &ib, .{}, alloc);
-    // overlap 8x5=40; base overhang rows 5..7 = 24; comp overhang cols 8..9 = 10
     try std.testing.expectEqual(@as(u64, 40), r.identical);
     try std.testing.expectEqual(@as(u64, 24), r.overhang_base);
     try std.testing.expectEqual(@as(u64, 24), r.overhang_base_opaque);
@@ -615,7 +581,6 @@ test "layout difference measured as overhang" {
 
 test "antialiased edge pixel counted, never subtracted" {
     const alloc = std.testing.allocator;
-    // base: 8x8 left black / right white hard edge; comp: edge col mid-gray
     var a: [64]u32 = undefined;
     var b: [64]u32 = undefined;
     for (0..64) |i| {
