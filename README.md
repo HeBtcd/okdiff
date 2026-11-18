@@ -21,13 +21,17 @@
 - Pass `--json` for structured single-pair or directory (`--diff-dir`) stats, `--delta-bin <path>` for raw little-endian `f32` delta maps (`u32 w, h` header, `NaN` where unmeasured), or `--server` for stdio NDJSON (`{"base":...,"comp":...}`, `{"command":"close"}`).
 - Non-interlaced PNGs (`0/2/3/4/6`, up to 16-bit high byte) alpha-blend onto `#ffffff` before diffing. Run `okdiff --help` for the full CLI surface.
 
-## Build and run
+## Build and bindings
+
+Requires Zig 0.17. Zero-dependency TypeScript ([`ts/`](ts)) and Python ([`py/`](py)) bindings wrap `--json`, `--delta-bin`, and `--server`:
 
 ```sh
 zig build -Doptimize=ReleaseFast
 zig build test
 ./zig-out/bin/okdiff assets/demo-2-base.png assets/demo-2-comp.png --no-diff-image -t 0.08 --json
 # {"stem":"assets/demo-2-base.png","base":{"w":480,"h":320},"comp":{"w":480,"h":320},"identical":151810,"nonidentical":1790,"threshold":0.08,"overThreshold":1790}
+node --test ts/test/okdiff.test.ts      # TS: import { compare, OkdiffServer } from "./ts/src/index.ts"
+PYTHONPATH=py python -m pytest py/tests # Py: from okdiff import compare, OkdiffServer
 ```
 
 [MIT](LICENSE) · Demo photos adapted from Abq doghouse and Dog house sign LCCN2017709839 (Public domain).
