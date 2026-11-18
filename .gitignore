@@ -4,7 +4,6 @@ zig-out/
 __pycache__/
 .pytest_cache/
 *.egg-info/
-ts/node_modules/
-ts/dist/
-py/build/
-py/dist/
+node_modules/
+dist/
+build/

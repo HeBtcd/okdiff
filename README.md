@@ -23,15 +23,15 @@
 
 ## Build and bindings
 
-Requires Zig 0.17. Zero-dependency TypeScript ([`ts/`](ts)) and Python ([`py/`](py)) bindings wrap `--json`, `--delta-bin`, and `--server`:
+Requires Zig 0.17. Root [package.json](package.json) and [pyproject.toml](pyproject.toml) expose zero-dependency TypeScript and Python bindings ([`bindings/`](bindings)) wrapping `--json`, `--delta-bin`, and `--server`:
 
 ```sh
 zig build -Doptimize=ReleaseFast
 zig build test
 ./zig-out/bin/okdiff assets/demo-2-base.png assets/demo-2-comp.png --no-diff-image -t 0.08 --json
 # {"stem":"assets/demo-2-base.png","base":{"w":480,"h":320},"comp":{"w":480,"h":320},"identical":151810,"nonidentical":1790,"threshold":0.08,"overThreshold":1790}
-node --test ts/test/okdiff.test.ts      # TS: import { compare, OkdiffServer } from "./ts/src/index.ts"
-PYTHONPATH=py python -m pytest py/tests # Py: from okdiff import compare, OkdiffServer
+npm test  # TS: import { compare, OkdiffServer } from "okdiff"
+pytest    # Py: from okdiff import compare, OkdiffServer
 ```
 
 [MIT](LICENSE) · Demo photos adapted from Abq doghouse and Dog house sign LCCN2017709839 (Public domain).

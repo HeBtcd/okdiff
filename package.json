@@ -6,13 +6,18 @@
   "type": "module",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "types": "./bindings/okdiff.ts",
+      "default": "./bindings/okdiff.ts"
     }
   },
-  "types": "./src/index.ts",
+  "types": "./bindings/okdiff.ts",
+  "files": [
+    "bindings/okdiff.ts",
+    "LICENSE",
+    "README.md"
+  ],
   "scripts": {
-    "test": "node --test test/okdiff.test.ts"
+    "test": "node --test bindings/okdiff.test.ts"
   },
   "engines": {
     "node": ">=22.18.0"
