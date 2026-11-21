@@ -24,15 +24,15 @@ test("resolveBinary finds local zig-out binary", () => {
   assert.match(resolveBinary(), /okdiff(\.exe)?$/);
 });
 
-test("compare and compareSync match oklab vs yiq counts on demo assets", async () => {
-  const oklab1 = await compare(D1_BASE, D1_COMP, { threshold: 0.08, metric: "oklab" });
-  const yiq1 = compareSync(D1_BASE, D1_COMP, { threshold: 0.08, metric: "yiq" });
+test("compare and compareSync pass raw CLI flags and handle Windows paths", async () => {
+  const oklab1 = await compare(D1_BASE, D1_COMP, ["-t", "0.08", "--metric", "oklab"]);
+  const yiq1 = compareSync(D1_BASE, D1_COMP, ["-t", "0.08", "--metric", "yiq"]);
   assert.equal(oklab1.identical, 151812);
   assert.equal(oklab1.nonidentical, 1788);
   assert.equal(oklab1.overThreshold, 0);
   assert.equal(yiq1.overThreshold, 1788);
 
-  const oklab2 = await compare(D2_BASE, D2_COMP, { threshold: 0.08, metric: "oklab" });
+  const oklab2 = await compare(D2_BASE, D2_COMP, ["-t", "0.08", "--metric", "oklab"]);
   assert.equal(oklab2.identical, 151810);
   assert.equal(oklab2.nonidentical, 1790);
   assert.equal(oklab2.overThreshold, 1790);
@@ -43,13 +43,9 @@ test("compare writes --delta-bin and diff image", async () => {
   try {
     const binPath = path.join(tmp, "out.delta");
     const outPng = path.join(tmp, "diff.png");
-    const rep = await compare(D2_BASE, D2_COMP, {
-      diff: outPng,
-      threshold: 0.08,
-      diffOverlay: 0.5,
-      outputDiffLines: true,
-      deltaBin: binPath,
-    });
+    const rep = await compare(D2_BASE, D2_COMP, [
+      outPng, "-t", "0.08", "--diff-overlay", "0.5", "--output-diff-lines", "--delta-bin", binPath,
+    ]);
     assert.equal(rep.overThreshold, 1790);
     assert.ok((rep.diffLines?.length ?? 0) > 0);
     assert.equal(existsSync(outPng), true);
@@ -74,7 +70,7 @@ test("compareDir diffs matching stems and reports extras", async () => {
     copyFileSync(D1_BASE, path.join(dirA, "night.png"));
     copyFileSync(D1_COMP, path.join(dirB, "night.png"));
     copyFileSync(D2_BASE, path.join(dirA, "extra.png"));
-    const report = await compareDir(dirA, dirB, { diffDir, threshold: 0.08, metric: "oklab" });
+    const report = await compareDir(dirA, dirB, ["--diff-dir", diffDir, "-t", "0.08", "--metric", "oklab"]);
     assert.equal(report.pairs.length, 1);
     assert.equal(report.pairs[0].stem, "night");
     assert.equal(report.pairs[0].overThreshold, 0);
@@ -85,7 +81,7 @@ test("compareDir diffs matching stems and reports extras", async () => {
 });
 
 test("OkdiffServer handles concurrent requests and error recovery", async () => {
-  const server = new OkdiffServer({ threshold: 0.08 });
+  const server = new OkdiffServer(["-t", "0.08"]);
   try {
     const [r1, r2] = await Promise.all([
       server.compare({ base: D1_BASE, comp: D1_COMP, metric: "yiq" }),

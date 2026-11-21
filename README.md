@@ -8,7 +8,7 @@
 
 # okdiff
 
-`okdiff` is a zero-dependency Zig 0.17 SIMD PNG diff and perceptual pixel-measurement CLI for AI agents and visual regression pipelines. Built as an [`Oklab`](https://bottosson.github.io/posts/oklab/) perceptual `deltaE` alternative to [`odiff`](https://github.com/dmtrKovalenko/odiff), it defaults to `--metric oklab` while keeping an `odiff`-compatible `--metric yiq` mode (`35215 * t^2`), eliminating bright-green YIQ false alarms while catching subtle hue shifts and rendering continuous `--delta-map` severity.
+`okdiff` is a zero-dependency Zig 0.17 SIMD PNG pixel-measurement CLI built for AI agents and visual regression pipelines. It uses Björn Ottosson's [`Oklab`](https://bottosson.github.io/posts/oklab/) Euclidean `deltaE` by default (`--metric oklab`) alongside [`odiff`](https://github.com/dmtrKovalenko/odiff)-compatible YIQ (`--metric yiq`, `35215 * t^2`), and emits raw counts, `--delta-map` PNGs, and little-endian `f32` `--delta-bin` fields.
 
 | `base` | `comp` | `--metric yiq -t 0.08` | `--metric oklab -t 0.08` | `--delta-map=5.0` |
 |:---:|:---:|:---:|:---:|:---:|
@@ -23,7 +23,7 @@
 
 ## Build and bindings
 
-Requires Zig 0.17. Root [package.json](package.json) and [pyproject.toml](pyproject.toml) expose zero-dependency TypeScript and Python bindings ([`bindings/`](bindings)) wrapping `--json`, `--delta-bin`, and `--server`:
+Requires Zig 0.17. Root [package.json](package.json) and [pyproject.toml](pyproject.toml) expose pass-through TypeScript and Python stdio/CLI transports ([`bindings/`](bindings)) over `--json`, `--delta-bin`, and `--server`:
 
 ```sh
 zig build -Doptimize=ReleaseFast

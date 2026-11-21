@@ -7,7 +7,6 @@ import pytest
 from okdiff import (
     OkdiffError,
     OkdiffServer,
-    Region,
     compare,
     compare_dir,
     read_delta_bin,
@@ -25,27 +24,30 @@ def test_resolve_binary() -> None:
     assert resolve_binary().endswith(("okdiff", "okdiff.exe"))
 
 
-def test_compare_oklab_vs_yiq() -> None:
-    ok1 = compare(D1_BASE, D1_COMP, threshold=0.08, metric="oklab")
-    yq1 = compare(D1_BASE, D1_COMP, threshold=0.08, metric="yiq")
-    assert ok1.identical == 151812
-    assert ok1.nonidentical == 1788
-    assert ok1.over_threshold == 0
-    assert yq1.over_threshold == 1788
-    assert ok1.changed is True
+def test_compare_oklab_vs_yiq_and_raw_paths() -> None:
+    ok1 = compare(D1_BASE, D1_COMP, ["-t", "0.08", "--metric", "oklab"])
+    yq1 = compare(D1_BASE, D1_COMP, ["-t", "0.08", "--metric", "yiq"])
+    assert ok1["identical"] == 151812
+    assert ok1["nonidentical"] == 1788
+    assert ok1["overThreshold"] == 0
+    assert yq1["overThreshold"] == 1788
 
-    ok2 = compare(D2_BASE, D2_COMP, threshold=0.08, metric="oklab")
-    assert ok2.identical == 151810
-    assert ok2.nonidentical == 1790
-    assert ok2.over_threshold == 1790
+    ok2 = compare(D2_BASE, D2_COMP, ["-t", "0.08", "--metric", "oklab"])
+    assert ok2["identical"] == 151810
+    assert ok2["nonidentical"] == 1790
+    assert ok2["overThreshold"] == 1790
 
 
 def test_delta_bin_and_diff_image(tmp_path: Path) -> None:
     bin_path = tmp_path / "out.delta"
     out_png = tmp_path / "diff.png"
-    rep = compare(D2_BASE, D2_COMP, diff=out_png, threshold=0.08, diff_overlay=0.5, output_diff_lines=True, delta_bin=bin_path)
-    assert rep.over_threshold == 1790
-    assert rep.diff_lines and len(rep.diff_lines) > 0
+    rep = compare(
+        D2_BASE,
+        D2_COMP,
+        [str(out_png), "-t", "0.08", "--diff-overlay", "0.5", "--output-diff-lines", "--delta-bin", str(bin_path)],
+    )
+    assert rep["overThreshold"] == 1790
+    assert len(rep["diffLines"]) > 0
     assert out_png.is_file()
 
     delta = read_delta_bin(bin_path)
@@ -62,29 +64,33 @@ def test_compare_dir_with_and_without_output(tmp_path: Path) -> None:
     shutil.copy2(D1_COMP, dir_b / "night.png")
     shutil.copy2(D2_BASE, dir_b / "extra_b.png")
 
-    report = compare_dir(dir_a, dir_b, diff_dir=out_dir, threshold=0.08, metric="oklab")
-    assert len(report.pairs) == 1 and report.pairs[0].stem == "night"
-    assert report.pairs[0].over_threshold == 0
-    assert report.only_in_b == ["extra_b"]
+    report = compare_dir(dir_a, dir_b, ["--diff-dir", str(out_dir), "-t", "0.08", "--metric", "oklab"])
+    assert len(report["pairs"]) == 1 and report["pairs"][0]["stem"] == "night"
+    assert report["pairs"][0]["overThreshold"] == 0
+    assert report["onlyInB"] == ["extra_b"]
     assert (out_dir / "night.png").is_file()
 
-    quiet = compare_dir(dir_a, dir_b, threshold=0.08, metric="yiq")
-    assert quiet.pairs[0].over_threshold == 1788
+    quiet = compare_dir(dir_a, dir_b, ["-t", "0.08", "--metric", "yiq"])
+    assert quiet["pairs"][0]["overThreshold"] == 1788
 
 
 def test_server_context_manager() -> None:
-    with OkdiffServer(threshold=0.08) as srv:
-        r1 = srv.compare(D1_BASE, D1_COMP, metric="yiq")
-        r2 = srv.compare(
-            D2_BASE, D2_COMP, metric="oklab",
-            diff_lines=True, diff_cols=True, ignore_regions=[Region(0, 0, 10, 10)],
-        )
-        assert r1.over_threshold == 1788 and r2.over_threshold == 1790 and r2.ignored == 121
-        assert r2.diff_lines and r2.diff_cols
+    with OkdiffServer(["-t", "0.08"]) as srv:
+        r1 = srv.compare({"base": str(D1_BASE), "comp": str(D1_COMP), "metric": "yiq"})
+        r2 = srv.compare({
+            "base": str(D2_BASE),
+            "comp": str(D2_COMP),
+            "metric": "oklab",
+            "diffLines": True,
+            "diffCols": True,
+            "ignoreRegions": [{"x1": 0, "y1": 0, "x2": 10, "y2": 10}],
+        })
+        assert r1["overThreshold"] == 1788 and r2["overThreshold"] == 1790 and r2["ignored"] == 121
+        assert r2["diffLines"] and r2["diffCols"]
 
         with pytest.raises(OkdiffError):
-            srv.compare(ROOT / "assets" / "missing.png", D1_COMP)
-        assert srv.compare(D1_BASE, D1_COMP, metric="oklab").over_threshold == 0
+            srv.compare({"base": str(ROOT / "assets" / "missing.png"), "comp": str(D1_COMP)})
+        assert srv.compare({"base": str(D1_BASE), "comp": str(D1_COMP), "metric": "oklab"})["overThreshold"] == 0
 
 
 def test_missing_file_raises_okdiff_error() -> None:

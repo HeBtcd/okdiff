@@ -349,6 +349,7 @@ fn mergeResults(
     if (want_cols) {
         const n_words = (@as(usize, max_width) + 63) / 64;
         const words = try allocator.alloc(u64, n_words);
+        defer allocator.free(words);
         @memset(words, 0);
         for (bands) |b| {
             if (b.cols) |c| {
@@ -413,14 +414,20 @@ pub fn compare(
             .overlay => |f| output_img = try base.makeWithWhiteOverlay(f, allocator),
         }
     }
+    errdefer {
+        if (output_img) |o| o.deinit(allocator);
+        if (delta_map) |dm| dm.deinit(allocator);
+    }
 
     const ignore = try IgnoreRanges.build(allocator, base.width, options.ignore_regions);
+    defer if (ignore) |ig| allocator.free(ig.ranges);
 
     var deltas: ?[]f32 = null;
     if (options.delta_dump) {
         deltas = try allocator.alloc(f32, @as(usize, base.width) * base.height);
         @memset(deltas.?, 0);
     }
+    errdefer if (deltas) |d| allocator.free(d);
 
     const n_threads: usize = @max(1, @min(@as(usize, options.threads), @as(usize, max_h)));
     const ctx = Ctx{
@@ -459,8 +466,17 @@ pub fn compare(
     const n_words = (@as(usize, max_w) + 63) / 64;
 
     var bands = try allocator.alloc(BandResult, n_threads);
+    var bands_inited: usize = 0;
+    defer {
+        for (bands[0..bands_inited]) |*b| {
+            b.lines.deinit();
+            if (b.cols) |c| allocator.free(c);
+        }
+        allocator.free(bands);
+    }
     for (bands) |*b| {
         b.* = .{ .lines = std.array_list.Managed(u32).init(allocator) };
+        bands_inited += 1;
         if (options.diff_cols) {
             b.cols = try allocator.alloc(u64, n_words);
             @memset(b.cols.?, 0);
@@ -472,7 +488,9 @@ pub fn compare(
         const per = (total + n_threads - 1) / n_threads;
         const Task = BandTask(false);
         var tasks = try allocator.alloc(Task, n_threads);
+        defer allocator.free(tasks);
         var threads: []?std.Thread = try allocator.alloc(?std.Thread, n_threads);
+        defer allocator.free(threads);
         for (0..n_threads) |i| {
             const p0 = @min(total, i * per);
             const p1 = @min(total, p0 + per);
@@ -485,7 +503,9 @@ pub fn compare(
         const per = (@as(usize, max_h) + n_threads - 1) / n_threads;
         const Task = BandTask(true);
         var tasks = try allocator.alloc(Task, n_threads);
+        defer allocator.free(tasks);
         var threads: []?std.Thread = try allocator.alloc(?std.Thread, n_threads);
+        defer allocator.free(threads);
         for (0..n_threads) |i| {
             const r0 = @min(@as(usize, max_h), i * per);
             const r1 = @min(@as(usize, max_h), r0 + per);
@@ -524,6 +544,13 @@ fn testImage(w: u32, h: u32, data: []u32) Image {
     return .{ .data = data.ptr, .len = w * h, .width = w, .height = h };
 }
 
+fn freeTestResult(r: Result, alloc: std.mem.Allocator) void {
+    if (r.output) |o| o.deinit(alloc);
+    if (r.deltas) |d| alloc.free(d);
+    if (r.lines.len > 0) alloc.free(r.lines);
+    if (r.cols.len > 0) alloc.free(r.cols);
+}
+
 test "identical images produce zero diff" {
     const alloc = std.testing.allocator;
     var a: [64]u32 = undefined;
@@ -531,6 +558,7 @@ test "identical images produce zero diff" {
     var ia = testImage(8, 8, &a);
     var ib = testImage(8, 8, &b);
     const r = try compare(&ia, &ib, .{}, alloc);
+    defer freeTestResult(r, alloc);
     try std.testing.expectEqual(@as(u64, 0), r.nonidentical);
     try std.testing.expectEqual(@as(u64, 64), r.identical);
 }
@@ -543,6 +571,7 @@ test "single pixel diff counted with lines and cols" {
     var ib = testImage(8, 8, &b);
     ib.data[3 * 8 + 5] = 0xFF000000;
     const r = try compare(&ia, &ib, .{ .threshold = 0.1, .diff_lines = true, .diff_cols = true }, alloc);
+    defer freeTestResult(r, alloc);
     try std.testing.expectEqual(@as(u64, 1), r.nonidentical);
     try std.testing.expectEqual(@as(u64, 1), r.over_threshold);
     try std.testing.expectEqualSlices(u32, &.{3}, r.lines);
@@ -559,6 +588,7 @@ test "ignore region reported separately, not as identical" {
     const r = try compare(&ia, &ib, .{
         .ignore_regions = &.{.{ .x1 = 4, .y1 = 2, .x2 = 6, .y2 = 4 }},
     }, alloc);
+    defer freeTestResult(r, alloc);
     try std.testing.expectEqual(@as(u64, 0), r.nonidentical);
     try std.testing.expectEqual(@as(u64, 9), r.ignored);
     try std.testing.expectEqual(@as(u64, 1), r.ignored_diff);
@@ -572,6 +602,7 @@ test "layout difference measured as overhang" {
     var ia = testImage(8, 8, &a);
     var ib = testImage(10, 5, &b);
     const r = try compare(&ia, &ib, .{}, alloc);
+    defer freeTestResult(r, alloc);
     try std.testing.expectEqual(@as(u64, 40), r.identical);
     try std.testing.expectEqual(@as(u64, 24), r.overhang_base);
     try std.testing.expectEqual(@as(u64, 24), r.overhang_base_opaque);
@@ -591,6 +622,7 @@ test "antialiased edge pixel counted, never subtracted" {
     var ia = Image{ .data = &a, .len = 64, .width = 8, .height = 8 };
     var ib = Image{ .data = &b, .len = 64, .width = 8, .height = 8 };
     const r = try compare(&ia, &ib, .{ .antialiasing = true }, alloc);
+    defer freeTestResult(r, alloc);
     try std.testing.expectEqual(@as(u64, 8), r.nonidentical);
     try std.testing.expect(r.aa_like > 0);
     try std.testing.expect(r.aa_like <= r.nonidentical);

@@ -1,4 +1,4 @@
-"""Zero-dependency Python interface to the `okdiff` SIMD PNG pixel-measurement CLI."""
+"""Zero-dependency stdio/subprocess transport for the `okdiff` CLI."""
 
 from __future__ import annotations
 
@@ -10,39 +10,72 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Mapping, NotRequired, Sequence, TypedDict
 
-Metric = Literal["oklab", "yiq"]
 PathLike = str | os.PathLike[str]
 
 __all__ = [
-    "DeltaBin", "DiffReport", "Dimensions", "DirReport", "Metric",
-    "OkdiffError", "OkdiffServer", "Region", "compare", "compare_dir",
+    "DeltaBin", "DiffReport", "Dimensions", "DirReport", "OkdiffError",
+    "OkdiffServer", "Region", "ServerRequest", "compare", "compare_dir",
     "read_delta_bin", "resolve_binary",
 ]
 
 _EXE = "okdiff.exe" if sys.platform == "win32" else "okdiff"
 _MODULE_DIR = Path(__file__).resolve().parent
-_CLI_FLAGS = (
-    ("threshold", "-t", "val"),
-    ("metric", "--metric", "val"),
-    ("aa", "--aa", "bool"),
-    ("aa_color", "--aa-color", "val"),
-    ("delta_map", "--delta-map", "eq"),
-    ("diff_mask", "--diff-mask", "bool"),
-    ("diff_overlay", "--diff-overlay", "bool_num"),
-    ("diff_color", "--diff-color", "val"),
-    ("output_diff_lines", "--output-diff-lines", "bool"),
-    ("output_diff_cols", "--output-diff-cols", "bool"),
-    ("delta_bin", "--delta-bin", "path"),
-    ("threads", "-j", "val"),
-    ("png_level", "--png-level", "val"),
-)
-_SERVER_WIRE = (
-    ("threshold", "threshold"), ("metric", "metric"), ("antialiasing", "antialiasing"),
-    ("diff_lines", "diffLines"), ("diff_cols", "diffCols"), ("diff_mask", "diffMask"),
-    ("delta_map", "deltaMap"),
-)
+
+
+class Dimensions(TypedDict):
+    w: int
+    h: int
+
+
+class Region(TypedDict):
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+
+
+class DiffReport(TypedDict):
+    stem: NotRequired[str]
+    requestId: NotRequired[int]
+    base: Dimensions
+    comp: Dimensions
+    identical: int
+    nonidentical: int
+    ignored: NotRequired[int]
+    ignoredDiff: NotRequired[int]
+    threshold: NotRequired[float]
+    overThreshold: NotRequired[int]
+    aaLike: NotRequired[int]
+    overhangBase: NotRequired[int]
+    overhangBaseOpaque: NotRequired[int]
+    overhangComp: NotRequired[int]
+    overhangCompOpaque: NotRequired[int]
+    diffLines: NotRequired[list[int]]
+    diffCols: NotRequired[list[int]]
+    error: NotRequired[str]
+
+
+class DirReport(TypedDict):
+    pairs: list[DiffReport]
+    onlyInA: NotRequired[list[str]]
+    onlyInB: NotRequired[list[str]]
+
+
+class ServerRequest(TypedDict):
+    base: str
+    comp: str
+    diff: NotRequired[str]
+    threshold: NotRequired[float]
+    metric: NotRequired[Literal["oklab", "yiq"]]
+    antialiasing: NotRequired[bool]
+    diffLines: NotRequired[bool]
+    diffCols: NotRequired[bool]
+    diffMask: NotRequired[bool]
+    deltaMap: NotRequired[float]
+    deltaBin: NotRequired[str]
+    ignoreRegions: NotRequired[list[Region]]
 
 
 class OkdiffError(RuntimeError):
@@ -51,82 +84,6 @@ class OkdiffError(RuntimeError):
     def __init__(self, message: str, exit_code: int | None = None) -> None:
         super().__init__(message)
         self.exit_code = exit_code
-
-
-@dataclass(frozen=True, slots=True)
-class Region:
-    """Inclusive pixel rectangle (`x1:y1-x2:y2`) excluded from diff measurement."""
-
-    x1: int
-    y1: int
-    x2: int
-    y2: int
-
-    def to_cli(self) -> str:
-        return f"{self.x1}:{self.y1}-{self.x2}:{self.y2}"
-
-    def to_wire(self) -> dict[str, int]:
-        return {"x1": self.x1, "y1": self.y1, "x2": self.x2, "y2": self.y2}
-
-
-@dataclass(frozen=True, slots=True)
-class Dimensions:
-    """Image pixel dimensions (`w` x `h`)."""
-
-    w: int
-    h: int
-
-
-@dataclass(frozen=True, slots=True)
-class DiffReport:
-    """Structured measurement payload emitted by `--json` or `--server`."""
-
-    base: Dimensions
-    comp: Dimensions
-    identical: int
-    nonidentical: int
-    stem: str | None = None
-    request_id: int | None = None
-    ignored: int | None = None
-    ignored_diff: int | None = None
-    threshold: float | None = None
-    over_threshold: int | None = None
-    aa_like: int | None = None
-    overhang_base: int | None = None
-    overhang_base_opaque: int | None = None
-    overhang_comp: int | None = None
-    overhang_comp_opaque: int | None = None
-    diff_lines: list[int] | None = None
-    diff_cols: list[int] | None = None
-    error: str | None = None
-
-    @property
-    def changed(self) -> bool:
-        return self.nonidentical > 0
-
-    @classmethod
-    def from_wire(cls, raw: dict[str, Any]) -> DiffReport:
-        b, c = raw.get("base") or {"w": 0, "h": 0}, raw.get("comp") or {"w": 0, "h": 0}
-        return cls(
-            stem=raw.get("stem"), request_id=raw.get("requestId"),
-            base=Dimensions(int(b["w"]), int(b["h"])), comp=Dimensions(int(c["w"]), int(c["h"])),
-            identical=int(raw.get("identical", 0)), nonidentical=int(raw.get("nonidentical", 0)),
-            ignored=raw.get("ignored"), ignored_diff=raw.get("ignoredDiff"),
-            threshold=raw.get("threshold"), over_threshold=raw.get("overThreshold"),
-            aa_like=raw.get("aaLike"), overhang_base=raw.get("overhangBase"),
-            overhang_base_opaque=raw.get("overhangBaseOpaque"),
-            overhang_comp=raw.get("overhangComp"), overhang_comp_opaque=raw.get("overhangCompOpaque"),
-            diff_lines=raw.get("diffLines"), diff_cols=raw.get("diffCols"), error=raw.get("error"),
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class DirReport:
-    """Batch directory comparison report (`pairs`, `only_in_a`, `only_in_b`)."""
-
-    pairs: list[DiffReport]
-    only_in_a: list[str]
-    only_in_b: list[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,11 +100,6 @@ class DeltaBin:
         return float(self.values[y * self.width + x])
 
 
-def _norm(p: PathLike) -> str:
-    # Forward slashes avoid invalid backslash escapes when Zig prints raw `stem` JSON.
-    return os.fspath(p).replace("\\", "/")
-
-
 def resolve_binary(binary: PathLike | None = None) -> str:
     """Locate `okdiff` via explicit path, `OKDIFF_BIN`, repo `zig-out/bin`, or `PATH`."""
     if binary is not None:
@@ -160,58 +112,29 @@ def resolve_binary(binary: PathLike | None = None) -> str:
     return _EXE
 
 
-def _build_args(a: PathLike, b: PathLike, out: PathLike | None, is_dir: bool, opts: dict[str, Any]) -> list[str]:
-    args = [_norm(a), _norm(b)]
-    if out is not None:
-        args.extend(["--diff-dir", _norm(out)] if is_dir else [_norm(out)])
-    for key, flag, kind in _CLI_FLAGS:
-        v = opts.get(key)
-        if v is None or v is False:
-            continue
-        if kind == "bool":
-            args.append(flag)
-        elif kind == "val":
-            args.extend([flag, str(v)])
-        elif kind == "path":
-            args.extend([flag, _norm(v)])
-        elif kind == "eq":
-            args.append(flag if v is True else f"{flag}={v}")
-        elif kind == "bool_num":
-            args.extend([flag] if v is True else [flag, str(v)])
-    if ignore := opts.get("ignore"):
-        args.extend(["-i", ",".join(r.to_cli() for r in ignore)])
-    if out is None:
-        args.append("--no-diff-image")
-    args.append("--json")
-    return args
-
-
-def _run_json(bin_path: str, args: list[str]) -> dict[str, Any]:
+def _run_json(cmd: list[str]) -> Any:
+    if "--json" not in cmd:
+        cmd.append("--json")
     try:
-        proc = subprocess.run([bin_path, *args], capture_output=True, text=True, encoding="utf-8", check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=False)
     except OSError as exc:
-        raise OkdiffError(f"failed to launch '{bin_path}': {exc}") from exc
+        raise OkdiffError(f"failed to launch '{cmd[0]}': {exc}") from exc
     if proc.returncode != 0:
-        raise OkdiffError(f"{bin_path}: {(proc.stderr or proc.stdout).strip() or f'exit {proc.returncode}'}", proc.returncode)
+        raise OkdiffError(f"{cmd[0]}: {(proc.stderr or proc.stdout).strip() or f'exit {proc.returncode}'}", proc.returncode)
     try:
         return json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         raise OkdiffError(f"failed to parse okdiff JSON: {exc}; raw={proc.stdout.strip()}", proc.returncode) from exc
 
 
-def compare(base: PathLike, comp: PathLike, *, diff: PathLike | None = None, binary: PathLike | None = None, **opts: Any) -> DiffReport:
-    """Compare two PNG files and return parsed pixel-measurement counts."""
-    return DiffReport.from_wire(_run_json(resolve_binary(binary), _build_args(base, comp, diff, False, opts)))
+def compare(base: PathLike, comp: PathLike, args: Sequence[str] = (), *, binary: PathLike | None = None) -> DiffReport:
+    """Run `okdiff <base> <comp> [out.png] [...args] --json` and return raw parsed JSON."""
+    return _run_json([resolve_binary(binary), os.fspath(base), os.fspath(comp), *args])
 
 
-def compare_dir(dir_a: PathLike, dir_b: PathLike, *, diff_dir: PathLike | None = None, binary: PathLike | None = None, **opts: Any) -> DirReport:
-    """Compare matching `.png` stems across two directories."""
-    raw = _run_json(resolve_binary(binary), _build_args(dir_a, dir_b, diff_dir, True, opts))
-    return DirReport(
-        pairs=[DiffReport.from_wire(p) for p in raw.get("pairs", [])],
-        only_in_a=list(raw.get("onlyInA", [])),
-        only_in_b=list(raw.get("onlyInB", [])),
-    )
+def compare_dir(dir_a: PathLike, dir_b: PathLike, args: Sequence[str] = (), *, binary: PathLike | None = None) -> DirReport:
+    """Run `okdiff <dir_a> <dir_b> [...args] --json` and return raw parsed JSON."""
+    return _run_json([resolve_binary(binary), os.fspath(dir_a), os.fspath(dir_b), *args])
 
 
 def read_delta_bin(path: PathLike) -> DeltaBin:
@@ -231,24 +154,13 @@ def read_delta_bin(path: PathLike) -> DeltaBin:
 
 
 class OkdiffServer:
-    """Persistent `okdiff --server` stdio NDJSON client."""
+    """Persistent `okdiff --server` stdio NDJSON transport."""
 
-    def __init__(self, *, binary: PathLike | None = None, **opts: Any) -> None:
+    def __init__(self, args: Sequence[str] = (), *, binary: PathLike | None = None) -> None:
         bin_path = resolve_binary(binary)
-        args = ["--server"]
-        for key, flag, kind in _CLI_FLAGS:
-            v = opts.get(key)
-            if v is None or v is False:
-                continue
-            if kind == "bool":
-                args.append(flag)
-            elif kind == "val":
-                args.extend([flag, str(v)])
-            elif kind == "bool_num":
-                args.extend([flag] if v is True else [flag, str(v)])
         try:
             self._proc = subprocess.Popen(
-                [bin_path, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                [bin_path, "--server", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1,
             )
         except OSError as exc:
@@ -256,24 +168,13 @@ class OkdiffServer:
         self._next_id = 1
         self._closed = False
 
-    def compare(self, base: PathLike, comp: PathLike, *, diff: PathLike | None = None, delta_bin: PathLike | None = None,
-                ignore_regions: Sequence[Region] | None = None, **opts: Any) -> DiffReport:
-        """Send one JSON request and return its parsed `DiffReport`."""
+    def compare(self, req: Mapping[str, Any]) -> DiffReport:
+        """Forward one NDJSON request directly to `--server` and return raw parsed JSON."""
         if self._closed or self._proc.stdin is None or self._proc.stdout is None:
             raise OkdiffError("okdiff server is closed")
         req_id = self._next_id
         self._next_id += 1
-        wire: dict[str, Any] = {"requestId": req_id, "base": _norm(base), "comp": _norm(comp)}
-        if diff is not None:
-            wire["diff"] = _norm(diff)
-        if delta_bin is not None:
-            wire["deltaBin"] = _norm(delta_bin)
-        if ignore_regions is not None:
-            wire["ignoreRegions"] = [r.to_wire() for r in ignore_regions]
-        for py_key, wire_key in _SERVER_WIRE:
-            if opts.get(py_key) is not None:
-                wire[wire_key] = opts[py_key]
-
+        wire = {**req, "requestId": req_id}
         self._proc.stdin.write(json.dumps(wire) + "\n")
         self._proc.stdin.flush()
         line = self._proc.stdout.readline()
@@ -284,7 +185,7 @@ class OkdiffServer:
         payload = json.loads(line)
         if "error" in payload:
             raise OkdiffError(str(payload["error"]))
-        return DiffReport.from_wire(payload)
+        return payload
 
     def close(self) -> None:
         if self._closed:

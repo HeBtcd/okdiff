@@ -122,14 +122,33 @@ fn printReportText(out: *std.Io.Writer, rep: *const PairReport, show_stem: bool,
     }
 }
 
+fn writeJsonStr(out: *std.Io.Writer, s: []const u8) !void {
+    try out.writeAll("\"");
+    for (s) |c| switch (c) {
+        '"' => try out.writeAll("\\\""),
+        '\\' => try out.writeAll("\\\\"),
+        '\n' => try out.writeAll("\\n"),
+        '\r' => try out.writeAll("\\r"),
+        '\t' => try out.writeAll("\\t"),
+        else => if (c < 0x20) try out.print("\\u{x:0>4}", .{c}) else try out.writeAll(&.{c}),
+    };
+    try out.writeAll("\"");
+}
+
 fn printReportJson(out: *std.Io.Writer, rep: *const PairReport, last: bool, cfg: *const cli.Config) !void {
     if (rep.err) |e| {
-        try out.print("{{\"stem\":\"{s}\",\"error\":\"{s}\"}}{s}", .{ rep.stem, @errorName(e), if (last) "" else "," });
+        try out.writeAll("{\"stem\":");
+        try writeJsonStr(out, rep.stem);
+        try out.writeAll(",\"error\":");
+        try writeJsonStr(out, @errorName(e));
+        try out.print("}}{s}", .{if (last) "" else ","});
         return;
     }
+    try out.writeAll("{\"stem\":");
+    try writeJsonStr(out, rep.stem);
     try out.print(
-        "{{\"stem\":\"{s}\",\"base\":{{\"w\":{d},\"h\":{d}}},\"comp\":{{\"w\":{d},\"h\":{d}}},\"identical\":{d},\"nonidentical\":{d}",
-        .{ rep.stem, rep.base_w, rep.base_h, rep.comp_w, rep.comp_h, rep.identical, rep.nonidentical },
+        ",\"base\":{{\"w\":{d},\"h\":{d}}},\"comp\":{{\"w\":{d},\"h\":{d}}},\"identical\":{d},\"nonidentical\":{d}",
+        .{ rep.base_w, rep.base_h, rep.comp_w, rep.comp_h, rep.identical, rep.nonidentical },
     );
     if (rep.ignored > 0) try out.print(",\"ignored\":{d},\"ignoredDiff\":{d}", .{ rep.ignored, rep.ignored_diff });
     if (cfg.threshold) |t| try out.print(",\"threshold\":{d},\"overThreshold\":{d}", .{ t, rep.over_threshold });
@@ -296,12 +315,18 @@ fn dirMode(
         try out.writeAll("]");
         if (only_a.items.len > 0) {
             try out.writeAll(",\"onlyInA\":[");
-            for (only_a.items, 0..) |s, i| try out.print("{s}\"{s}\"", .{ if (i > 0) "," else "", s });
+            for (only_a.items, 0..) |s, i| {
+                if (i > 0) try out.writeAll(",");
+                try writeJsonStr(out, s);
+            }
             try out.writeAll("]");
         }
         if (only_b.items.len > 0) {
             try out.writeAll(",\"onlyInB\":[");
-            for (only_b.items, 0..) |s, i| try out.print("{s}\"{s}\"", .{ if (i > 0) "," else "", s });
+            for (only_b.items, 0..) |s, i| {
+                if (i > 0) try out.writeAll(",");
+                try writeJsonStr(out, s);
+            }
             try out.writeAll("]");
         }
         try out.writeAll("}\n");
@@ -392,4 +417,18 @@ pub fn main(init: std.process.Init) !void {
 
     try out.flush();
     std.process.exit(code);
+}
+
+test {
+    _ = @import("color.zig");
+    _ = @import("diff.zig");
+    _ = @import("png.zig");
+}
+
+test "writeJsonStr escapes backslashes and quotes" {
+    const alloc = std.testing.allocator;
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    defer aw.deinit();
+    try writeJsonStr(&aw.writer, "C:\\a\\b\"c\n");
+    try std.testing.expectEqualStrings("\"C:\\\\a\\\\b\\\"c\\n\"", aw.written());
 }

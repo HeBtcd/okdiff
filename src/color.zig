@@ -201,20 +201,6 @@ pub fn deltaE2Scalar(px_a: u32, px_b: u32) f64 {
     return dl * dl + da * da + db * db;
 }
 
-pub fn yiqBrightnessDelta(px_a: u32, px_b: u32) f64 {
-    const ya = yOf(px_a);
-    const yb = yOf(px_b);
-    return ya - yb;
-}
-
-fn yOf(px: u32) f64 {
-    const a = @as(f64, @floatFromInt((px >> 24) & 0xFF)) / 255.0;
-    const r = blendChannelS(@floatFromInt(px & 0xFF), a);
-    const g = blendChannelS(@floatFromInt((px >> 8) & 0xFF), a);
-    const b = blendChannelS(@floatFromInt((px >> 16) & 0xFF), a);
-    return 0.29889531 * r + 0.58662247 * g + 0.11448223 * b;
-}
-
 test "vector Oklab deltaE2 matches scalar reference" {
     const N = std.simd.suggestVectorLength(u32) orelse 8;
     var pa: [N]u32 = undefined;

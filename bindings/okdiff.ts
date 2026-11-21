@@ -4,32 +4,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type Metric = "oklab" | "yiq";
-export interface Region { x1: number; y1: number; x2: number; y2: number; }
 export interface Dimensions { w: number; h: number; }
-
-export interface CompareOptions {
-  diff?: string;
-  threshold?: number;
-  metric?: Metric;
-  aa?: boolean;
-  aaColor?: string;
-  deltaMap?: boolean | number;
-  diffMask?: boolean;
-  diffOverlay?: boolean | number;
-  diffColor?: string;
-  outputDiffLines?: boolean;
-  outputDiffCols?: boolean;
-  ignore?: Region[];
-  deltaBin?: string;
-  threads?: number;
-  pngLevel?: number;
-  binary?: string;
-}
-
-export interface CompareDirOptions extends Omit<CompareOptions, "diff"> {
-  diffDir?: string;
-}
+export interface Region { x1: number; y1: number; x2: number; y2: number; }
 
 export interface DiffReport {
   stem?: string;
@@ -60,24 +36,12 @@ export interface DirReport {
 
 export interface DeltaBin { width: number; height: number; data: Float32Array; }
 
-export interface ServerOptions {
-  metric?: Metric;
-  threshold?: number;
-  aa?: boolean;
-  aaColor?: string;
-  diffColor?: string;
-  diffOverlay?: boolean | number;
-  threads?: number;
-  pngLevel?: number;
-  binary?: string;
-}
-
 export interface ServerRequest {
   base: string;
   comp: string;
   diff?: string;
   threshold?: number;
-  metric?: Metric;
+  metric?: "oklab" | "yiq";
   antialiasing?: boolean;
   diffLines?: boolean;
   diffCols?: boolean;
@@ -98,24 +62,6 @@ export class OkdiffError extends Error {
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const EXE = process.platform === "win32" ? "okdiff.exe" : "okdiff";
-// Zig emits raw path strings in JSON `stem`; forward slashes prevent invalid escapes on Windows.
-const norm = (p: string): string => p.replace(/\\/g, "/");
-
-const FLAG_SPECS: ReadonlyArray<readonly [keyof CompareOptions, string, "bool" | "val" | "eq" | "boolNum" | "path"]> = [
-  ["threshold", "-t", "val"],
-  ["metric", "--metric", "val"],
-  ["aa", "--aa", "bool"],
-  ["aaColor", "--aa-color", "val"],
-  ["deltaMap", "--delta-map", "eq"],
-  ["diffMask", "--diff-mask", "bool"],
-  ["diffOverlay", "--diff-overlay", "boolNum"],
-  ["diffColor", "--diff-color", "val"],
-  ["outputDiffLines", "--output-diff-lines", "bool"],
-  ["outputDiffCols", "--output-diff-cols", "bool"],
-  ["deltaBin", "--delta-bin", "path"],
-  ["threads", "-j", "val"],
-  ["pngLevel", "--png-level", "val"],
-];
 
 /** Locate `okdiff` via explicit path, `OKDIFF_BIN`, repo `zig-out/bin`, or `PATH`. */
 export function resolveBinary(binary?: string): string {
@@ -127,23 +73,8 @@ export function resolveBinary(binary?: string): string {
   return EXE;
 }
 
-function buildArgs(a: string, b: string, opts: CompareOptions & CompareDirOptions, isDir: boolean): string[] {
-  const args = [norm(a), norm(b)];
-  const out = isDir ? opts.diffDir : opts.diff;
-  if (out) args.push(...(isDir ? ["--diff-dir", norm(out)] : [norm(out)]));
-  for (const [key, flag, kind] of FLAG_SPECS) {
-    const v = opts[key];
-    if (v === undefined || v === false) continue;
-    if (kind === "bool") args.push(flag);
-    else if (kind === "val") args.push(flag, String(v));
-    else if (kind === "path") args.push(flag, norm(String(v)));
-    else if (kind === "eq") args.push(v === true ? flag : `${flag}=${v}`);
-    else if (kind === "boolNum") args.push(...(v === true ? [flag] : [flag, String(v)]));
-  }
-  if (opts.ignore?.length) args.push("-i", opts.ignore.map((r) => `${r.x1}:${r.y1}-${r.x2}:${r.y2}`).join(","));
-  if (!out) args.push("--no-diff-image");
-  args.push("--json");
-  return args;
+function withJson(args: readonly string[]): string[] {
+  return args.includes("--json") ? [...args] : [...args, "--json"];
 }
 
 function parseJson<T>(stdout: string, stderr: string, code: number | null, bin: string): T {
@@ -155,7 +86,7 @@ function parseJson<T>(stdout: string, stderr: string, code: number | null, bin: 
   }
 }
 
-function execAsync<T>(bin: string, args: string[]): Promise<T> {
+function execAsync<T>(bin: string, args: readonly string[]): Promise<T> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
     let out = "", err = "";
@@ -170,21 +101,21 @@ function execAsync<T>(bin: string, args: string[]): Promise<T> {
   });
 }
 
-/** Compare two PNG files asynchronously using the `okdiff` CLI. */
-export const compare = (base: string, comp: string, opts: CompareOptions = {}): Promise<DiffReport> =>
-  execAsync<DiffReport>(resolveBinary(opts.binary), buildArgs(base, comp, opts, false));
+/** Run `okdiff <base> <comp> [out.png] [...args] --json` asynchronously. */
+export const compare = (base: string, comp: string, args: readonly string[] = [], binary?: string): Promise<DiffReport> =>
+  execAsync<DiffReport>(resolveBinary(binary), withJson([base, comp, ...args]));
 
-/** Compare two PNG files synchronously using the `okdiff` CLI. */
-export function compareSync(base: string, comp: string, opts: CompareOptions = {}): DiffReport {
-  const bin = resolveBinary(opts.binary);
-  const res = spawnSync(bin, buildArgs(base, comp, opts, false), { encoding: "utf8" });
+/** Run `okdiff <base> <comp> [out.png] [...args] --json` synchronously. */
+export function compareSync(base: string, comp: string, args: readonly string[] = [], binary?: string): DiffReport {
+  const bin = resolveBinary(binary);
+  const res = spawnSync(bin, withJson([base, comp, ...args]), { encoding: "utf8" });
   if (res.error) throw new OkdiffError(`failed to launch '${bin}': ${res.error.message}`);
   return parseJson<DiffReport>(res.stdout ?? "", res.stderr ?? "", res.status, bin);
 }
 
-/** Compare matching `.png` stems across two directories asynchronously. */
-export const compareDir = (dirA: string, dirB: string, opts: CompareDirOptions = {}): Promise<DirReport> =>
-  execAsync<DirReport>(resolveBinary(opts.binary), buildArgs(dirA, dirB, opts, true));
+/** Run `okdiff <dirA> <dirB> [...args] --json` asynchronously. */
+export const compareDir = (dirA: string, dirB: string, args: readonly string[] = [], binary?: string): Promise<DirReport> =>
+  execAsync<DirReport>(resolveBinary(binary), withJson([dirA, dirB, ...args]));
 
 function decodeDeltaBin(buf: Buffer): DeltaBin {
   if (buf.byteLength < 8) throw new OkdiffError(`invalid delta binary: ${buf.byteLength} bytes`);
@@ -199,7 +130,7 @@ function decodeDeltaBin(buf: Buffer): DeltaBin {
 export const readDeltaBin = async (filePath: string): Promise<DeltaBin> => decodeDeltaBin(await readFile(filePath));
 export const readDeltaBinSync = (filePath: string): DeltaBin => decodeDeltaBin(readFileSync(filePath));
 
-/** Persistent `okdiff --server` stdio NDJSON client. */
+/** Persistent `okdiff --server` stdio NDJSON transport. */
 export class OkdiffServer {
   readonly #child;
   readonly #pending = new Map<number, { resolve: (v: DiffReport) => void; reject: (e: Error) => void }>();
@@ -208,17 +139,9 @@ export class OkdiffServer {
   #err = "";
   #closed = false;
 
-  constructor(opts: ServerOptions = {}) {
-    const bin = resolveBinary(opts.binary);
-    const args = ["--server"];
-    for (const [key, flag, kind] of FLAG_SPECS) {
-      const v = (opts as CompareOptions)[key];
-      if (v === undefined || v === false) continue;
-      if (kind === "bool") args.push(flag);
-      else if (kind === "val") args.push(flag, String(v));
-      else if (kind === "boolNum") args.push(...(v === true ? [flag] : [flag, String(v)]));
-    }
-    this.#child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"] });
+  constructor(args: readonly string[] = [], binary?: string) {
+    const bin = resolveBinary(binary);
+    this.#child = spawn(bin, ["--server", ...args], { stdio: ["pipe", "pipe", "pipe"] });
     this.#child.stdout.setEncoding("utf8");
     this.#child.stderr.setEncoding("utf8");
     this.#child.stderr.on("data", (d: string) => { this.#err += d; });
@@ -235,7 +158,7 @@ export class OkdiffServer {
           this.#pending.delete(msg.requestId!);
           if (msg.error) entry.reject(new OkdiffError(msg.error));
           else entry.resolve(msg);
-        } catch { /* ignore non-JSON noise */ }
+        } catch { /* ignore malformed lines */ }
       }
     });
     const fail = (err: Error) => { this.#closed = true; this.#pending.forEach((p) => p.reject(err)); this.#pending.clear(); };
@@ -245,16 +168,13 @@ export class OkdiffServer {
     });
   }
 
-  /** Send one comparison request over stdio NDJSON. */
+  /** Forward one NDJSON request directly to `--server`. */
   compare(req: ServerRequest): Promise<DiffReport> {
     if (this.#closed) return Promise.reject(new OkdiffError("okdiff server is closed"));
     const requestId = this.#nextId++;
-    const wire: Record<string, unknown> = { ...req, requestId, base: norm(req.base), comp: norm(req.comp) };
-    if (req.diff !== undefined) wire.diff = norm(req.diff);
-    if (req.deltaBin !== undefined) wire.deltaBin = norm(req.deltaBin);
     return new Promise((resolve, reject) => {
       this.#pending.set(requestId, { resolve, reject });
-      this.#child.stdin.write(`${JSON.stringify(wire)}\n`);
+      this.#child.stdin.write(`${JSON.stringify({ ...req, requestId })}\n`);
     });
   }
 
