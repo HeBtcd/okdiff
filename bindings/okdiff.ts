@@ -1,7 +1,8 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 export interface Dimensions { w: number; h: number; }
@@ -46,6 +47,9 @@ export interface ServerRequest {
   diffLines?: boolean;
   diffCols?: boolean;
   diffMask?: boolean;
+  diffOverlay?: number;
+  diffColor?: string;
+  aaColor?: string;
   deltaMap?: number;
   deltaBin?: string;
   ignoreRegions?: Region[];
@@ -132,7 +136,7 @@ export const readDeltaBinSync = (filePath: string): DeltaBin => decodeDeltaBin(r
 
 /** Persistent `okdiff --server` stdio NDJSON transport. */
 export class OkdiffServer {
-  readonly #child;
+  readonly #child: ChildProcessByStdio<Writable, Readable, Readable>;
   readonly #pending = new Map<number, { resolve: (v: DiffReport) => void; reject: (e: Error) => void }>();
   #nextId = 1;
   #buf = "";
@@ -144,33 +148,51 @@ export class OkdiffServer {
     this.#child = spawn(bin, ["--server", ...args], { stdio: ["pipe", "pipe", "pipe"] });
     this.#child.stdout.setEncoding("utf8");
     this.#child.stderr.setEncoding("utf8");
+    const fail = (err: Error) => {
+      this.#closed = true;
+      this.#pending.forEach((p) => p.reject(err));
+      this.#pending.clear();
+    };
     this.#child.stderr.on("data", (d: string) => { this.#err += d; });
+    this.#child.stdin.on("error", (e) => fail(new OkdiffError(`okdiff server stdin failed: ${e.message}`)));
     this.#child.stdout.on("data", (d: string) => {
       this.#buf += d;
       for (let nl = this.#buf.indexOf("\n"); nl !== -1; nl = this.#buf.indexOf("\n")) {
         const line = this.#buf.slice(0, nl).trim();
         this.#buf = this.#buf.slice(nl + 1);
         if (!line) continue;
+        let msg: DiffReport;
         try {
-          const msg = JSON.parse(line) as DiffReport;
-          const entry = msg.requestId !== undefined ? this.#pending.get(msg.requestId) : undefined;
-          if (!entry) continue;
-          this.#pending.delete(msg.requestId!);
-          if (msg.error) entry.reject(new OkdiffError(msg.error));
-          else entry.resolve(msg);
-        } catch { /* ignore malformed lines */ }
+          msg = JSON.parse(line) as DiffReport;
+        } catch (e) {
+          fail(new OkdiffError(`malformed okdiff server JSON: ${(e as Error).message}; raw=${line}`));
+          return;
+        }
+        const entry = msg.requestId !== undefined ? this.#pending.get(msg.requestId) : undefined;
+        if (!entry) {
+          if (msg.error && this.#pending.size === 1) {
+            const firstKey = this.#pending.keys().next().value!;
+            const sole = this.#pending.get(firstKey)!;
+            this.#pending.delete(firstKey);
+            sole.reject(new OkdiffError(msg.error));
+          }
+          continue;
+        }
+        this.#pending.delete(msg.requestId!);
+        if (msg.error) entry.reject(new OkdiffError(msg.error));
+        else entry.resolve(msg);
       }
     });
-    const fail = (err: Error) => { this.#closed = true; this.#pending.forEach((p) => p.reject(err)); this.#pending.clear(); };
     this.#child.on("error", (e) => fail(new OkdiffError(`okdiff server failed: ${e.message}`)));
     this.#child.on("close", (code) => {
+      this.#closed = true;
       if (this.#pending.size) fail(new OkdiffError(this.#err.trim() || `okdiff server exited (${code})`, code));
     });
   }
 
   /** Forward one NDJSON request directly to `--server`. */
   compare(req: ServerRequest): Promise<DiffReport> {
-    if (this.#closed) return Promise.reject(new OkdiffError("okdiff server is closed"));
+    if (this.#closed || this.#child.exitCode !== null) return Promise.reject(new OkdiffError("okdiff server is closed"));
     const requestId = this.#nextId++;
     return new Promise((resolve, reject) => {
       this.#pending.set(requestId, { resolve, reject });
@@ -183,10 +205,14 @@ export class OkdiffServer {
     if (this.#closed) return Promise.resolve();
     this.#closed = true;
     return new Promise((resolve) => {
-      if (this.#child.exitCode !== null) return resolve();
+      if (this.#child.exitCode !== null || this.#child.killed) return resolve();
       this.#child.once("close", () => resolve());
-      this.#child.stdin.write('{"command":"close"}\n');
-      this.#child.stdin.end();
+      try {
+        this.#child.stdin.write('{"command":"close"}\n');
+        this.#child.stdin.end();
+      } catch {
+        this.#child.kill();
+      }
     });
   }
 

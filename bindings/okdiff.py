@@ -10,7 +10,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
-from typing import Any, Literal, Mapping, NotRequired, Sequence, TypedDict
+from typing import Any, Literal, Mapping, Sequence, TypedDict
 
 PathLike = str | os.PathLike[str]
 
@@ -36,46 +36,58 @@ class Region(TypedDict):
     y2: int
 
 
-class DiffReport(TypedDict):
-    stem: NotRequired[str]
-    requestId: NotRequired[int]
+class _DiffReportBase(TypedDict):
     base: Dimensions
     comp: Dimensions
     identical: int
     nonidentical: int
-    ignored: NotRequired[int]
-    ignoredDiff: NotRequired[int]
-    threshold: NotRequired[float]
-    overThreshold: NotRequired[int]
-    aaLike: NotRequired[int]
-    overhangBase: NotRequired[int]
-    overhangBaseOpaque: NotRequired[int]
-    overhangComp: NotRequired[int]
-    overhangCompOpaque: NotRequired[int]
-    diffLines: NotRequired[list[int]]
-    diffCols: NotRequired[list[int]]
-    error: NotRequired[str]
 
 
-class DirReport(TypedDict):
+class DiffReport(_DiffReportBase, total=False):
+    stem: str
+    requestId: int
+    ignored: int
+    ignoredDiff: int
+    threshold: float
+    overThreshold: int
+    aaLike: int
+    overhangBase: int
+    overhangBaseOpaque: int
+    overhangComp: int
+    overhangCompOpaque: int
+    diffLines: list[int]
+    diffCols: list[int]
+    error: str
+
+
+class _DirReportBase(TypedDict):
     pairs: list[DiffReport]
-    onlyInA: NotRequired[list[str]]
-    onlyInB: NotRequired[list[str]]
 
 
-class ServerRequest(TypedDict):
+class DirReport(_DirReportBase, total=False):
+    onlyInA: list[str]
+    onlyInB: list[str]
+
+
+class _ServerRequestBase(TypedDict):
     base: str
     comp: str
-    diff: NotRequired[str]
-    threshold: NotRequired[float]
-    metric: NotRequired[Literal["oklab", "yiq"]]
-    antialiasing: NotRequired[bool]
-    diffLines: NotRequired[bool]
-    diffCols: NotRequired[bool]
-    diffMask: NotRequired[bool]
-    deltaMap: NotRequired[float]
-    deltaBin: NotRequired[str]
-    ignoreRegions: NotRequired[list[Region]]
+
+
+class ServerRequest(_ServerRequestBase, total=False):
+    diff: str
+    threshold: float
+    metric: Literal["oklab", "yiq"]
+    antialiasing: bool
+    diffLines: bool
+    diffCols: bool
+    diffMask: bool
+    diffOverlay: float
+    diffColor: str
+    aaColor: str
+    deltaMap: float
+    deltaBin: str
+    ignoreRegions: list[Region]
 
 
 class OkdiffError(RuntimeError):
@@ -170,19 +182,26 @@ class OkdiffServer:
 
     def compare(self, req: Mapping[str, Any]) -> DiffReport:
         """Forward one NDJSON request directly to `--server` and return raw parsed JSON."""
-        if self._closed or self._proc.stdin is None or self._proc.stdout is None:
+        if self._closed or self._proc.poll() is not None or self._proc.stdin is None or self._proc.stdout is None:
             raise OkdiffError("okdiff server is closed")
         req_id = self._next_id
         self._next_id += 1
         wire = {**req, "requestId": req_id}
-        self._proc.stdin.write(json.dumps(wire) + "\n")
-        self._proc.stdin.flush()
+        try:
+            self._proc.stdin.write(json.dumps(wire) + "\n")
+            self._proc.stdin.flush()
+        except OSError as exc:
+            detail = self._proc.stderr.read().strip() if self._proc.stderr else ""
+            raise OkdiffError(detail or f"okdiff server write failed: {exc}", self._proc.poll()) from exc
         line = self._proc.stdout.readline()
         if not line:
             detail = self._proc.stderr.read().strip() if self._proc.stderr else ""
             code = self._proc.poll()
             raise OkdiffError(detail or f"okdiff server exited ({code})", code)
-        payload = json.loads(line)
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise OkdiffError(f"malformed okdiff server JSON: {exc}; raw={line.strip()}") from exc
         if "error" in payload:
             raise OkdiffError(str(payload["error"]))
         return payload
@@ -199,9 +218,13 @@ class OkdiffServer:
             except OSError:
                 pass
         for stream in (self._proc.stdout, self._proc.stderr):
-            if stream is not None:
+            if stream is not None and not stream.closed:
                 stream.close()
-        self._proc.wait(timeout=5)
+        try:
+            self._proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+            self._proc.wait()
 
     def __enter__(self) -> OkdiffServer:
         return self

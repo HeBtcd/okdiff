@@ -62,16 +62,24 @@ def test_compare_dir_with_and_without_output(tmp_path: Path) -> None:
     dir_b.mkdir()
     shutil.copy2(D1_BASE, dir_a / "night.png")
     shutil.copy2(D1_COMP, dir_b / "night.png")
+    shutil.copy2(D2_BASE, dir_a / "day.png")
+    shutil.copy2(D2_COMP, dir_b / "day.png")
     shutil.copy2(D2_BASE, dir_b / "extra_b.png")
 
-    report = compare_dir(dir_a, dir_b, ["--diff-dir", str(out_dir), "-t", "0.08", "--metric", "oklab"])
-    assert len(report["pairs"]) == 1 and report["pairs"][0]["stem"] == "night"
-    assert report["pairs"][0]["overThreshold"] == 0
+    report = compare_dir(dir_a, dir_b, [
+        "--diff-dir", str(out_dir), "-t", "0.08", "--metric", "oklab",
+        "--output-diff-lines", "--output-diff-cols", "-j", "1",
+    ])
+    by_stem = {p["stem"]: p for p in report["pairs"]}
+    assert by_stem["night"]["overThreshold"] == 0
+    assert by_stem["day"]["overThreshold"] == 1790
+    assert by_stem["day"]["diffLines"] and by_stem["day"]["diffCols"]
     assert report["onlyInB"] == ["extra_b"]
-    assert (out_dir / "night.png").is_file()
+    assert (out_dir / "night.png").is_file() and (out_dir / "day.png").is_file()
 
     quiet = compare_dir(dir_a, dir_b, ["-t", "0.08", "--metric", "yiq"])
-    assert quiet["pairs"][0]["overThreshold"] == 1788
+    quiet_by_stem = {p["stem"]: p for p in quiet["pairs"]}
+    assert quiet_by_stem["night"]["overThreshold"] == 1788
 
 
 def test_server_context_manager() -> None:
@@ -90,6 +98,8 @@ def test_server_context_manager() -> None:
 
         with pytest.raises(OkdiffError):
             srv.compare({"base": str(ROOT / "assets" / "missing.png"), "comp": str(D1_COMP)})
+        with pytest.raises(OkdiffError, match="unknown metric"):
+            srv.compare({"base": str(D1_BASE), "comp": str(D1_COMP), "metric": "invalid"})
         assert srv.compare({"base": str(D1_BASE), "comp": str(D1_COMP), "metric": "oklab"})["overThreshold"] == 0
 
 

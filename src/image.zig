@@ -39,7 +39,8 @@ pub const Image = extern struct {
         const R_COEFF: u32 = 19595;
         const G_COEFF: u32 = 38469;
         const B_COEFF: u32 = 7504;
-        const shade: u32 = @intFromFloat(factor * 255);
+        const clamped = if (std.math.isNan(factor)) @as(f32, 0.5) else std.math.clamp(factor, @as(f32, 0.0), @as(f32, 1.0));
+        const shade: u32 = @intFromFloat(clamped * 255.0);
         const inv_shade: u32 = 255 - shade;
         const white_contrib: u32 = shade * 255;
 

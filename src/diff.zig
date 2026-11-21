@@ -41,22 +41,52 @@ pub const Result = struct {
 const IgnoreRanges = struct {
     ranges: []u64,
 
-    fn build(alloc: std.mem.Allocator, width: u32, regions: []const Region) !?IgnoreRanges {
+    fn build(alloc: std.mem.Allocator, width: u32, height: u32, regions: []const Region) !?IgnoreRanges {
         if (regions.len == 0) return null;
-        var total: usize = 0;
-        for (regions) |r| total += r.y2 - r.y1 + 1;
-        const packed_ranges = try alloc.alloc(u64, total);
-        var i: usize = 0;
+        if (width == 0 or height == 0) return error.EmptyImage;
+        var list = std.array_list.Managed(u64).init(alloc);
+        defer list.deinit();
+
         for (regions) |r| {
+            if (r.x1 > r.x2 or r.y1 > r.y2) return error.InvalidRegion;
+            if (r.x1 >= width or r.y1 >= height) continue;
+            const x2 = @min(r.x2, width - 1);
+            const y2 = @min(r.y2, height - 1);
             var y = r.y1;
-            while (y <= r.y2) : (y += 1) {
-                const start: u64 = y * width + r.x1;
-                const end: u64 = y * width + r.x2;
-                packed_ranges[i] = (end << 32) | start;
-                i += 1;
+            while (y <= y2) : (y += 1) {
+                const start: u64 = @as(u64, y) * width + r.x1;
+                const end: u64 = @as(u64, y) * width + x2;
+                try list.append((end << 32) | start);
             }
         }
-        return .{ .ranges = packed_ranges };
+        if (list.items.len == 0) return null;
+
+        if (list.items.len > 1) {
+            std.mem.sort(u64, list.items, {}, struct {
+                fn lt(_: void, a: u64, b: u64) bool {
+                    const as: u32 = @truncate(a);
+                    const bs: u32 = @truncate(b);
+                    if (as != bs) return as < bs;
+                    return (a >> 32) < (b >> 32);
+                }
+            }.lt);
+
+            var write: usize = 0;
+            for (list.items[1..]) |item| {
+                const cur_s: u32 = @truncate(list.items[write]);
+                const cur_e: u32 = @truncate(list.items[write] >> 32);
+                const next_s: u32 = @truncate(item);
+                const next_e: u32 = @truncate(item >> 32);
+                if ((cur_s / width) == (next_s / width) and next_s <= cur_e +| 1) {
+                    list.items[write] = (@as(u64, @max(cur_e, next_e)) << 32) | cur_s;
+                } else {
+                    write += 1;
+                    list.items[write] = item;
+                }
+            }
+            list.items.len = write + 1;
+        }
+        return .{ .ranges = try alloc.dupe(u64, list.items) };
     }
 
     fn overlapPx(self: *const IgnoreRanges, width: u32, min_w: u32, min_h: u32) u64 {
@@ -395,6 +425,7 @@ pub fn compare(
     options: Options,
     allocator: std.mem.Allocator,
 ) !Result {
+    if (base.width == 0 or base.height == 0 or comp.width == 0 or comp.height == 0) return error.EmptyImage;
     var result = Result{};
     const max_w = @max(base.width, comp.width);
     const max_h = @max(base.height, comp.height);
@@ -419,7 +450,7 @@ pub fn compare(
         if (delta_map) |dm| dm.deinit(allocator);
     }
 
-    const ignore = try IgnoreRanges.build(allocator, base.width, options.ignore_regions);
+    const ignore = try IgnoreRanges.build(allocator, base.width, base.height, options.ignore_regions);
     defer if (ignore) |ig| allocator.free(ig.ranges);
 
     var deltas: ?[]f32 = null;
@@ -497,7 +528,7 @@ pub fn compare(
             tasks[i] = .{ .ctx = &ctx, .r0 = p0, .r1 = p1, .res = &bands[i] };
             threads[i] = if (i == 0) null else std.Thread.spawn(.{}, Task.run, .{tasks[i]}) catch null;
         }
-        tasks[0].run();
+        for (0..n_threads) |i| if (threads[i] == null) tasks[i].run();
         for (threads) |t| if (t) |th| th.join();
     } else {
         const per = (@as(usize, max_h) + n_threads - 1) / n_threads;
@@ -512,7 +543,7 @@ pub fn compare(
             tasks[i] = .{ .ctx = &ctx, .r0 = r0, .r1 = r1, .res = &bands[i] };
             threads[i] = if (i == 0) null else std.Thread.spawn(.{}, Task.run, .{tasks[i]}) catch null;
         }
-        tasks[0].run();
+        for (0..n_threads) |i| if (threads[i] == null) tasks[i].run();
         for (threads) |t| if (t) |th| th.join();
     }
 
@@ -626,4 +657,37 @@ test "antialiased edge pixel counted, never subtracted" {
     try std.testing.expectEqual(@as(u64, 8), r.nonidentical);
     try std.testing.expect(r.aa_like > 0);
     try std.testing.expect(r.aa_like <= r.nonidentical);
+}
+
+test "overlapping and out-of-bounds ignore regions clamp and union cleanly" {
+    const alloc = std.testing.allocator;
+    var a: [64]u32 = undefined;
+    var b: [64]u32 = undefined;
+    var ia = testImage(8, 8, &a);
+    var ib = testImage(8, 8, &b);
+    ib.data[7 * 8 + 7] = 0xFF000000;
+    const r = try compare(&ia, &ib, .{
+        .ignore_regions = &.{
+            .{ .x1 = 0, .y1 = 0, .x2 = 3, .y2 = 3 },
+            .{ .x1 = 2, .y1 = 2, .x2 = 20, .y2 = 20 },
+            .{ .x1 = 99, .y1 = 99, .x2 = 120, .y2 = 120 },
+        },
+    }, alloc);
+    defer freeTestResult(r, alloc);
+    // Union of 0..3 x 0..3 (16 px) and 2..7 x 2..7 (36 px), overlap 2..3 x 2..3 (4 px) => 48 px.
+    try std.testing.expectEqual(@as(u64, 48), r.ignored);
+    try std.testing.expectEqual(@as(u64, 1), r.ignored_diff);
+    try std.testing.expectEqual(@as(u64, 16), r.identical);
+    try std.testing.expectEqual(@as(u64, 0), r.nonidentical);
+}
+
+test "inverted ignore region fails cleanly" {
+    const alloc = std.testing.allocator;
+    var a: [16]u32 = undefined;
+    var b: [16]u32 = undefined;
+    var ia = testImage(4, 4, &a);
+    var ib = testImage(4, 4, &b);
+    try std.testing.expectError(error.InvalidRegion, compare(&ia, &ib, .{
+        .ignore_regions = &.{.{ .x1 = 3, .y1 = 0, .x2 = 1, .y2 = 2 }},
+    }, alloc));
 }

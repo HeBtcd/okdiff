@@ -69,11 +69,18 @@ test("compareDir diffs matching stems and reports extras", async () => {
     mkdirSync(dirB);
     copyFileSync(D1_BASE, path.join(dirA, "night.png"));
     copyFileSync(D1_COMP, path.join(dirB, "night.png"));
+    copyFileSync(D2_BASE, path.join(dirA, "day.png"));
+    copyFileSync(D2_COMP, path.join(dirB, "day.png"));
     copyFileSync(D2_BASE, path.join(dirA, "extra.png"));
-    const report = await compareDir(dirA, dirB, ["--diff-dir", diffDir, "-t", "0.08", "--metric", "oklab"]);
-    assert.equal(report.pairs.length, 1);
-    assert.equal(report.pairs[0].stem, "night");
-    assert.equal(report.pairs[0].overThreshold, 0);
+    const report = await compareDir(dirA, dirB, [
+      "--diff-dir", diffDir, "-t", "0.08", "--metric", "oklab", "--output-diff-lines", "--output-diff-cols", "-j", "1",
+    ]);
+    assert.equal(report.pairs.length, 2);
+    const byStem = new Map(report.pairs.map((p) => [p.stem, p]));
+    assert.equal(byStem.get("night")?.overThreshold, 0);
+    assert.equal(byStem.get("day")?.overThreshold, 1790);
+    assert.ok((byStem.get("day")?.diffLines?.length ?? 0) > 0);
+    assert.ok((byStem.get("day")?.diffCols?.length ?? 0) > 0);
     assert.deepEqual(report.onlyInA, ["extra"]);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -103,6 +110,10 @@ test("OkdiffServer handles concurrent requests and error recovery", async () => 
     await assert.rejects(
       () => server.compare({ base: path.join(ROOT, "assets/missing.png"), comp: D1_COMP }),
       (err: unknown) => err instanceof OkdiffError,
+    );
+    await assert.rejects(
+      () => server.compare({ base: D1_BASE, comp: D1_COMP, metric: "unknown" as "oklab" }),
+      (err: unknown) => err instanceof OkdiffError && err.message.includes("unknown metric"),
     );
     const r3 = await server.compare({ base: D1_BASE, comp: D1_COMP, metric: "oklab" });
     assert.equal(r3.overThreshold, 0);

@@ -97,8 +97,14 @@ pub fn loadTwoImages(
         ta.run();
         th_b.?.join();
     }
-    if (ra.err) |e| return e;
-    if (rb.err) |e| return e;
+    if (ra.err) |e| {
+        if (rb.image) |img| img.deinit(allocator);
+        return e;
+    }
+    if (rb.err) |e| {
+        if (ra.image) |img| img.deinit(allocator);
+        return e;
+    }
     return .{ .base = ra.image.?, .comp = rb.image.? };
 }
 

@@ -2,6 +2,12 @@ const std = @import("std");
 
 pub const Metric = enum { oklab, yiq };
 
+pub fn parseMetric(name: []const u8) ?Metric {
+    if (std.mem.eql(u8, name, "oklab")) return .oklab;
+    if (std.mem.eql(u8, name, "yiq")) return .yiq;
+    return null;
+}
+
 pub const OKLAB_MAX_DELTA2: f32 = 1.0;
 pub const YIQ_MAX_DELTA2: f32 = 35215.0;
 
@@ -63,7 +69,7 @@ fn cbrtv(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
 
 fn srgbToLinearV(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     const inv255: @Vector(N, f32) = @splat(1.0 / 255.0);
-    const lo = x * inv255 * @as(@Vector(N, f32), @splat(255.0 / 12.92)) * inv255;
+    const lo = x * @as(@Vector(N, f32), @splat(1.0 / (255.0 * 12.92)));
     const base = (x * inv255 + @as(@Vector(N, f32), @splat(0.055))) * @as(@Vector(N, f32), @splat(1.0 / 1.055));
     const hi = exp2v(N, log2v(N, base) * @as(@Vector(N, f32), @splat(2.4)));
     return @select(f32, x * inv255 <= @as(@Vector(N, f32), @splat(0.04045)), lo, hi);

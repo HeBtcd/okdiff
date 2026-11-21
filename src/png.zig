@@ -143,6 +143,7 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
     }
 
     const h = ihdr orelse return DecodeError.MissingIhdr;
+    if (h.width == 0 or h.height == 0) return DecodeError.Corrupt;
     if (h.interlace != 0) return DecodeError.UnsupportedInterlace;
     if (idat.items.len == 0) return DecodeError.MissingIdat;
     const channels = channelsOf(h.color_type);
@@ -206,9 +207,10 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
         return .{ .width = h.width, .height = h.height, .data = pixels.ptr, .len = pixels.len };
     }
 
-    var pal: [256]u32 = undefined;
+    var pal: [256]u32 = @splat(0);
     if (h.color_type == 3) {
         const pl = plte orelse return DecodeError.Corrupt;
+        if (pl.len == 0 or pl.len % 3 != 0) return DecodeError.Corrupt;
         const n = @min(256, pl.len / 3);
         for (0..n) |i| {
             const a: u32 = if (trns != null and i < trns.?.len) trns.?[i] else 0xFF;
@@ -407,4 +409,32 @@ test "png encode→decode roundtrip" {
     try std.testing.expectEqual(w, back.width);
     try std.testing.expectEqual(h, back.height);
     try std.testing.expectEqualSlices(u32, &px, back.slice());
+}
+
+test "png decode rejects zero-dimension IHDR" {
+    const alloc = std.testing.allocator;
+    const empty_img = Image{ .data = &.{}, .len = 0, .width = 0, .height = 4 };
+    const encoded = try encode(alloc, empty_img, .level_1);
+    defer alloc.free(encoded);
+    try std.testing.expectError(DecodeError.Corrupt, decode(alloc, encoded));
+}
+
+test "png decode rejects empty or non-triplet PLTE" {
+    const alloc = std.testing.allocator;
+    var out = std.array_list.Managed(u8).init(alloc);
+    defer out.deinit();
+    try out.appendSlice(&SIG);
+    const ihdr = [_]u8{ 0, 0, 0, 1, 0, 0, 0, 1, 8, 3, 0, 0, 0 };
+    try writeChunk(&out, "IHDR", &ihdr);
+    try writeChunk(&out, "PLTE", &.{ 1, 2 });
+    const zbuf = try alloc.alloc(u8, flate.max_window_len);
+    defer alloc.free(zbuf);
+    var aw: std.Io.Writer.Allocating = try .initCapacity(alloc, 64);
+    defer aw.deinit();
+    var comp = try flate.Compress.init(&aw.writer, zbuf, .zlib, .level_1);
+    try comp.writer.writeAll(&.{ 0, 0 });
+    try comp.finish();
+    try writeChunk(&out, "IDAT", aw.written());
+    try writeChunk(&out, "IEND", &.{});
+    try std.testing.expectError(DecodeError.Corrupt, decode(alloc, out.items));
 }

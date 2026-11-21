@@ -4,6 +4,7 @@ const color = @import("color.zig");
 const flate = std.compress.flate;
 
 pub const OutputMode = diff.OutputMode;
+pub const version = "1.0.0";
 
 pub const Config = struct {
     a: []const u8 = "",
@@ -24,13 +25,13 @@ pub const Config = struct {
     threads: u32 = 0,
     server: bool = false,
     png_level: flate.Compress.Options = flate.Compress.Options.fastest,
-    allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator) Config {
-        return .{
-            .ignore = std.array_list.Managed(diff.Region).init(allocator),
-            .allocator = allocator,
-        };
+        return .{ .ignore = std.array_list.Managed(diff.Region).init(allocator) };
+    }
+
+    pub fn deinit(self: *Config) void {
+        self.ignore.deinit();
     }
 };
 
@@ -74,37 +75,30 @@ pub fn printUsage(w: *std.Io.Writer) !void {
     );
 }
 
-pub const version = "1.0.0";
+const OptMatch = union(enum) {
+    none,
+    missing,
+    value: []const u8,
+};
 
-fn parseFloatArg(args: []const [:0]const u8, i: *usize, name: []const u8) ?f64 {
-    if (i.* >= args.len) return null;
+fn matchOpt(args: []const [:0]const u8, i: *usize, long: []const u8, short: ?[]const u8) OptMatch {
     const arg = args[i.*];
-    if (std.mem.startsWith(u8, arg, name) and arg.len > name.len and arg[name.len] == '=') {
+    if (std.mem.startsWith(u8, arg, long) and arg.len > long.len and arg[long.len] == '=') {
         i.* += 1;
-        return std.fmt.parseFloat(f64, arg[name.len + 1 ..]) catch null;
+        return .{ .value = arg[long.len + 1 ..] };
     }
-    if (std.mem.eql(u8, arg, name)) {
-        if (i.* + 1 >= args.len) return null;
-        const next = args[i.* + 1];
-        if (std.mem.startsWith(u8, next, "-") and next.len > 1 and !std.ascii.isDigit(next[1])) return null;
-        i.* += 2;
-        return std.fmt.parseFloat(f64, next) catch null;
-    }
-    return null;
+    const is_long = std.mem.eql(u8, arg, long);
+    const is_short = if (short) |s| std.mem.eql(u8, arg, s) else false;
+    if (!is_long and !is_short) return .none;
+    if (i.* + 1 >= args.len) return .missing;
+    i.* += 2;
+    return .{ .value = args[i.* - 1] };
 }
 
-fn valueArg(args: []const [:0]const u8, i: *usize, name: []const u8) ?[]const u8 {
-    const arg = args[i.*];
-    if (std.mem.startsWith(u8, arg, name) and arg.len > name.len and arg[name.len] == '=') {
-        i.* += 1;
-        return arg[name.len + 1 ..];
-    }
-    if (std.mem.eql(u8, arg, name)) {
-        if (i.* + 1 >= args.len) return null;
-        i.* += 2;
-        return args[i.* - 1];
-    }
-    return null;
+fn parseFiniteNonNeg(s: []const u8) ?f64 {
+    const v = std.fmt.parseFloat(f64, s) catch return null;
+    if (!std.math.isFinite(v) or v < 0) return null;
+    return v;
 }
 
 pub fn parseHexColor(s: []const u8) !u32 {
@@ -117,104 +111,209 @@ pub fn parseHexColor(s: []const u8) !u32 {
     return (@as(u32, 255) << 24) | (@as(u32, b) << 16) | (@as(u32, g) << 8) | r;
 }
 
+fn parseCoord(part: []const u8) !struct { u32, u32 } {
+    var it = std.mem.splitSequence(u8, part, ":");
+    const x_s = it.next() orelse return error.InvalidFormat;
+    const y_s = it.next() orelse return error.InvalidFormat;
+    if (it.next() != null) return error.InvalidFormat;
+    return .{
+        try std.fmt.parseInt(u32, x_s, 10),
+        try std.fmt.parseInt(u32, y_s, 10),
+    };
+}
+
 fn parseIgnoreRegions(input: []const u8, list: *std.array_list.Managed(diff.Region)) !void {
+    if (input.len == 0) return error.InvalidFormat;
     var it = std.mem.splitSequence(u8, input, ",");
     while (it.next()) |part| {
         var halves = std.mem.splitSequence(u8, part, "-");
         const a = halves.next() orelse return error.InvalidFormat;
         const b = halves.next() orelse return error.InvalidFormat;
-        var ai = std.mem.splitSequence(u8, a, ":");
-        var bi = std.mem.splitSequence(u8, b, ":");
-        try list.append(.{
-            .x1 = try std.fmt.parseInt(u32, ai.next() orelse return error.InvalidFormat, 10),
-            .y1 = try std.fmt.parseInt(u32, ai.next() orelse return error.InvalidFormat, 10),
-            .x2 = try std.fmt.parseInt(u32, bi.next() orelse return error.InvalidFormat, 10),
-            .y2 = try std.fmt.parseInt(u32, bi.next() orelse return error.InvalidFormat, 10),
-        });
+        if (halves.next() != null) return error.InvalidFormat;
+        const x1, const y1 = try parseCoord(a);
+        const x2, const y2 = try parseCoord(b);
+        if (x1 > x2 or y1 > y2) return error.InvalidFormat;
+        try list.append(.{ .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2 });
     }
 }
 
 pub const ParseError = error{Usage} || std.mem.Allocator.Error || std.Io.Writer.Error;
 
+fn requireOpt(m: OptMatch, name: []const u8, err_w: *std.Io.Writer) ParseError![]const u8 {
+    return switch (m) {
+        .value => |v| v,
+        .missing => {
+            try err_w.print("error: missing value for '{s}'\n", .{name});
+            return error.Usage;
+        },
+        .none => unreachable,
+    };
+}
+
 pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8, err_w: *std.Io.Writer) ParseError!Config {
     var cfg = Config.init(allocator);
+    errdefer cfg.deinit();
     var i: usize = 1;
     var positional: usize = 0;
+    var after_dash_dash = false;
 
     while (i < args.len) {
         const arg = args[i];
-        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            return error.Usage;
-        } else if (std.mem.eql(u8, arg, "--version")) {
-            try err_w.print("okdiff {s}\n", .{version});
-            return error.Usage;
-        } else if (parseFloatArg(args, &i, "--threshold") orelse parseFloatArg(args, &i, "-t")) |v| {
-            cfg.threshold = @floatCast(v);
+        if (!after_dash_dash and std.mem.eql(u8, arg, "--")) {
+            after_dash_dash = true;
+            i += 1;
             continue;
-        } else if (std.mem.eql(u8, arg, "--delta-map")) {
-            cfg.output_mode = .{ .delta_map = 1.0 };
-        } else if (std.mem.startsWith(u8, arg, "--delta-map=")) {
-            const v = std.fmt.parseFloat(f32, arg["--delta-map=".len..]) catch {
-                try err_w.print("error: bad --delta-map scale '{s}'\n", .{arg});
+        }
+        if (after_dash_dash or !std.mem.startsWith(u8, arg, "-")) {
+            switch (positional) {
+                0 => cfg.a = arg,
+                1 => cfg.b = arg,
+                2 => cfg.diff_out = arg,
+                else => {
+                    try err_w.writeAll("error: too many positional arguments\n");
+                    return error.Usage;
+                },
+            }
+            positional += 1;
+            i += 1;
+            continue;
+        }
+
+        const thr_m = matchOpt(args, &i, "--threshold", "-t");
+        if (thr_m != .none) {
+            const raw = try requireOpt(thr_m, "--threshold", err_w);
+            const v = parseFiniteNonNeg(raw) orelse {
+                try err_w.print("error: bad --threshold '{s}'\n", .{raw});
                 return error.Usage;
             };
-            cfg.output_mode = .{ .delta_map = v };
-        } else if (valueArg(args, &i, "--metric")) |v| {
-            if (std.mem.eql(u8, v, "oklab")) {
-                cfg.metric = .oklab;
-            } else if (std.mem.eql(u8, v, "yiq")) {
-                cfg.metric = .yiq;
-            } else {
+            cfg.threshold = @floatCast(v);
+            continue;
+        }
+
+        if (std.mem.eql(u8, arg, "--delta-map")) {
+            cfg.output_mode = .{ .delta_map = 1.0 };
+            i += 1;
+            continue;
+        }
+        if (std.mem.startsWith(u8, arg, "--delta-map=")) {
+            const raw = arg["--delta-map=".len..];
+            const v = parseFiniteNonNeg(raw) orelse {
+                try err_w.print("error: bad --delta-map scale '{s}'\n", .{raw});
+                return error.Usage;
+            };
+            cfg.output_mode = .{ .delta_map = @floatCast(v) };
+            i += 1;
+            continue;
+        }
+
+        const met_m = matchOpt(args, &i, "--metric", null);
+        if (met_m != .none) {
+            const v = try requireOpt(met_m, "--metric", err_w);
+            cfg.metric = color.parseMetric(v) orelse {
                 try err_w.print("error: unknown metric '{s}'\n", .{v});
                 return error.Usage;
-            }
+            };
             continue;
-        } else if (std.mem.eql(u8, arg, "--aa") or std.mem.eql(u8, arg, "--antialiasing")) {
+        }
+
+        if (std.mem.eql(u8, arg, "--aa") or std.mem.eql(u8, arg, "--antialiasing")) {
             cfg.antialiasing = true;
-        } else if (valueArg(args, &i, "--aa-color")) |v| {
+            i += 1;
+            continue;
+        }
+
+        const aa_m = matchOpt(args, &i, "--aa-color", null);
+        if (aa_m != .none) {
+            const v = try requireOpt(aa_m, "--aa-color", err_w);
             cfg.aa_color = parseHexColor(v) catch {
                 try err_w.print("error: bad --aa-color '{s}'\n", .{v});
                 return error.Usage;
             };
             continue;
-        } else if (std.mem.eql(u8, arg, "--diff-mask")) {
+        }
+
+        if (std.mem.eql(u8, arg, "--diff-mask")) {
             cfg.output_mode = .mask;
-        } else if (parseFloatArg(args, &i, "--diff-overlay")) |v| {
+            i += 1;
+            continue;
+        }
+
+        const ov_m = matchOpt(args, &i, "--diff-overlay", null);
+        if (ov_m != .none) {
+            const raw = try requireOpt(ov_m, "--diff-overlay", err_w);
+            const v = parseFiniteNonNeg(raw) orelse {
+                try err_w.print("error: bad --diff-overlay '{s}'\n", .{raw});
+                return error.Usage;
+            };
+            if (v > 1.0) {
+                try err_w.print("error: --diff-overlay must be in 0..1, got '{s}'\n", .{raw});
+                return error.Usage;
+            }
             cfg.output_mode = .{ .overlay = @floatCast(v) };
             continue;
-        } else if (std.mem.eql(u8, arg, "--diff-overlay")) {
-            cfg.output_mode = .{ .overlay = 0.5 };
-        } else if (valueArg(args, &i, "--diff-color")) |v| {
+        }
+
+        const dc_m = matchOpt(args, &i, "--diff-color", null);
+        if (dc_m != .none) {
+            const v = try requireOpt(dc_m, "--diff-color", err_w);
             cfg.diff_pixel = parseHexColor(v) catch {
                 try err_w.print("error: bad --diff-color '{s}'\n", .{v});
                 return error.Usage;
             };
             continue;
-        } else if (std.mem.eql(u8, arg, "--no-diff-image")) {
+        }
+
+        if (std.mem.eql(u8, arg, "--no-diff-image")) {
             cfg.output_mode = null;
-        } else if (std.mem.eql(u8, arg, "--output-diff-lines")) {
+            i += 1;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--output-diff-lines")) {
             cfg.diff_lines = true;
-        } else if (std.mem.eql(u8, arg, "--output-diff-cols")) {
+            i += 1;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--output-diff-cols")) {
             cfg.diff_cols = true;
-        } else if (valueArg(args, &i, "--ignore") orelse valueArg(args, &i, "-i")) |v| {
+            i += 1;
+            continue;
+        }
+
+        const ig_m = matchOpt(args, &i, "--ignore", "-i");
+        if (ig_m != .none) {
+            const v = try requireOpt(ig_m, "--ignore", err_w);
             parseIgnoreRegions(v, &cfg.ignore) catch {
                 try err_w.print("error: bad --ignore regions '{s}'\n", .{v});
                 return error.Usage;
             };
             continue;
-        } else if (valueArg(args, &i, "--delta-bin")) |v| {
-            cfg.delta_bin = v;
+        }
+
+        const db_m = matchOpt(args, &i, "--delta-bin", null);
+        if (db_m != .none) {
+            cfg.delta_bin = try requireOpt(db_m, "--delta-bin", err_w);
             continue;
-        } else if (valueArg(args, &i, "--diff-dir")) |v| {
-            cfg.diff_dir = v;
+        }
+
+        const dd_m = matchOpt(args, &i, "--diff-dir", null);
+        if (dd_m != .none) {
+            cfg.diff_dir = try requireOpt(dd_m, "--diff-dir", err_w);
             continue;
-        } else if (valueArg(args, &i, "--threads") orelse valueArg(args, &i, "-j")) |v| {
+        }
+
+        const th_m = matchOpt(args, &i, "--threads", "-j");
+        if (th_m != .none) {
+            const v = try requireOpt(th_m, "--threads", err_w);
             cfg.threads = std.fmt.parseInt(u32, v, 10) catch {
                 try err_w.print("error: bad --threads '{s}'\n", .{v});
                 return error.Usage;
             };
             continue;
-        } else if (valueArg(args, &i, "--png-level")) |v| {
+        }
+
+        const pl_m = matchOpt(args, &i, "--png-level", null);
+        if (pl_m != .none) {
+            const v = try requireOpt(pl_m, "--png-level", err_w);
             const n = std.fmt.parseInt(u4, v, 10) catch {
                 try err_w.print("error: bad --png-level '{s}'\n", .{v});
                 return error.Usage;
@@ -230,31 +329,26 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8, err_w
                 8 => .level_8,
                 9 => .level_9,
                 else => {
-                    try err_w.print("error: --png-level must be 1-9\n", .{});
+                    try err_w.writeAll("error: --png-level must be 1-9\n");
                     return error.Usage;
                 },
             };
             continue;
-        } else if (std.mem.eql(u8, arg, "--json")) {
-            cfg.json = true;
-        } else if (std.mem.eql(u8, arg, "--server")) {
-            cfg.server = true;
-        } else if (!std.mem.startsWith(u8, arg, "-")) {
-            switch (positional) {
-                0 => cfg.a = try allocator.dupe(u8, arg),
-                1 => cfg.b = try allocator.dupe(u8, arg),
-                2 => cfg.diff_out = try allocator.dupe(u8, arg),
-                else => {
-                    try err_w.print("error: too many positional arguments\n", .{});
-                    return error.Usage;
-                },
-            }
-            positional += 1;
-        } else {
-            try err_w.print("error: unknown option '{s}'\n", .{arg});
-            return error.Usage;
         }
-        i += 1;
+
+        if (std.mem.eql(u8, arg, "--json")) {
+            cfg.json = true;
+            i += 1;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--server")) {
+            cfg.server = true;
+            i += 1;
+            continue;
+        }
+
+        try err_w.print("error: unknown option '{s}'\n", .{arg});
+        return error.Usage;
     }
 
     if (!cfg.server and positional < 2) {
@@ -262,4 +356,41 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8, err_w
         return error.Usage;
     }
     return cfg;
+}
+
+fn expectParseErr(argv: []const [:0]const u8, substr: []const u8) !void {
+    const alloc = std.testing.allocator;
+    var err_aw: std.Io.Writer.Allocating = .init(alloc);
+    defer err_aw.deinit();
+    try std.testing.expectError(error.Usage, parseArgs(alloc, argv, &err_aw.writer));
+    try std.testing.expect(std.mem.indexOf(u8, err_aw.written(), substr) != null);
+}
+
+test "parseArgs rejects malformed floats, out-of-range overlay, missing values, and bad ignore regions" {
+    try expectParseErr(&.{ "okdiff", "a.png", "b.png", "-t", "abc" }, "bad --threshold 'abc'");
+    try expectParseErr(&.{ "okdiff", "a.png", "b.png", "-t", "-0.1" }, "bad --threshold '-0.1'");
+    try expectParseErr(&.{ "okdiff", "a.png", "b.png", "-t", "nan" }, "bad --threshold 'nan'");
+    try expectParseErr(&.{ "okdiff", "a.png", "b.png", "--delta-map=-1" }, "bad --delta-map scale '-1'");
+    try expectParseErr(&.{ "okdiff", "a.png", "b.png", "--diff-overlay", "1.5" }, "0..1");
+    try expectParseErr(&.{ "okdiff", "a.png", "b.png", "--diff-overlay", "out.png" }, "bad --diff-overlay 'out.png'");
+    try expectParseErr(&.{ "okdiff", "a.png", "b.png", "--metric", "bad" }, "unknown metric 'bad'");
+    try expectParseErr(&.{ "okdiff", "a.png", "b.png", "--metric" }, "missing value for '--metric'");
+    try expectParseErr(&.{ "okdiff", "a.png", "b.png", "-i", "5:0-2:4" }, "bad --ignore regions");
+    try expectParseErr(&.{ "okdiff", "a.png", "b.png", "-i", "0:0-1:1-2:2" }, "bad --ignore regions");
+}
+
+test "parseArgs parses valid flags without leaking" {
+    const alloc = std.testing.allocator;
+    var err_aw: std.Io.Writer.Allocating = .init(alloc);
+    defer err_aw.deinit();
+    var cfg = try parseArgs(alloc, &.{
+        "okdiff", "a.png", "b.png", "out.png", "-t", "0.08", "--metric", "yiq",
+        "--diff-overlay=0.5", "--aa", "-i", "0:0-2:2,3:3-5:5", "--json",
+    }, &err_aw.writer);
+    defer cfg.deinit();
+    try std.testing.expectEqualStrings("a.png", cfg.a);
+    try std.testing.expectEqualStrings("out.png", cfg.diff_out.?);
+    try std.testing.expectEqual(color.Metric.yiq, cfg.metric);
+    try std.testing.expectEqual(@as(usize, 2), cfg.ignore.items.len);
+    try std.testing.expectEqual(true, cfg.json);
 }
