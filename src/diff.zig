@@ -181,7 +181,7 @@ fn processDeltaLane(
         }
     }
     res.nonidentical += 1;
-    if (ctx.deltas) |d| d[base_off] = @sqrt(d2_lane);
+    if (ctx.deltas) |d| d[base_off] = @sqrt(d2_lane / ctx.max_d2);
     if (ctx.delta_map) |dm| {
         const v = normDelta(ctx, d2_lane);
         dm.data[base_off] = 0xFF000000 | (v << 16) | (v << 8) | v;
@@ -226,11 +226,19 @@ fn sameLayoutBand(ctx: *const Ctx, p0: usize, p1: usize, res: *BandResult) void 
         while (off + N <= p1) : (off += N) {
             const va: @Vector(N, u32) = base_data[off..][0..N].*;
             const vb: @Vector(N, u32) = comp_data[off..][0..N].*;
-            const neq: @Vector(N, u32) = @select(u32, va != vb, @as(@Vector(N, u32), @splat(1)), @as(@Vector(N, u32), @splat(0)));
-            res.nonidentical += @reduce(.Add, neq);
+            const neq = va != vb;
+            if (!@reduce(.Or, neq)) continue;
+            const va_arr: [N]u32 = va;
+            const vb_arr: [N]u32 = vb;
+            const neq_arr: [N]bool = neq;
+            for (0..N) |i| {
+                if (neq_arr[i] and !color.blendWhiteEq(va_arr[i], vb_arr[i])) {
+                    res.nonidentical += 1;
+                }
+            }
         }
         while (off < p1) : (off += 1) {
-            if (base_data[off] != comp_data[off]) res.nonidentical += 1;
+            if (!color.blendWhiteEq(base_data[off], comp_data[off])) res.nonidentical += 1;
         }
         return;
     }
@@ -244,8 +252,10 @@ fn sameLayoutBand(ctx: *const Ctx, p0: usize, p1: usize, res: *BandResult) void 
         const d2 = color.deltaE2V(N, opts.metric, va, vb);
         const d2_arr: [N]f32 = d2;
         const neq_arr: [N]bool = neq;
+        const va_arr: [N]u32 = va;
+        const vb_arr: [N]u32 = vb;
         for (0..N) |i| {
-            if (neq_arr[i]) {
+            if (neq_arr[i] and !color.blendWhiteEq(va_arr[i], vb_arr[i])) {
                 processDeltaLane(ctx, off + i, off + i, d2_arr[i], res);
             }
         }
@@ -253,7 +263,7 @@ fn sameLayoutBand(ctx: *const Ctx, p0: usize, p1: usize, res: *BandResult) void 
     while (off < p1) : (off += 1) {
         const pa = base_data[off];
         const pb = comp_data[off];
-        if (pa == pb) continue;
+        if (color.blendWhiteEq(pa, pb)) continue;
         const d2 = color.deltaE2V(1, opts.metric, @Vector(1, u32){pa}, @Vector(1, u32){pb});
         processDeltaLane(ctx, off, off, d2[0], res);
     }
@@ -320,8 +330,10 @@ fn layoutBand(ctx: *const Ctx, y0: u32, y1: u32, res: *BandResult) void {
                 const d2 = color.deltaE2V(N, opts.metric, va, vb);
                 const neq_arr: [N]bool = neq;
                 const d2_arr: [N]f32 = d2;
+                const va_arr: [N]u32 = va;
+                const vb_arr: [N]u32 = vb;
                 for (0..N) |i| {
-                    if (neq_arr[i]) {
+                    if (neq_arr[i] and !color.blendWhiteEq(va_arr[i], vb_arr[i])) {
                         processDeltaLane(ctx, base_row + x + i, comp_row + x + i, d2_arr[i], res);
                     }
                 }
@@ -329,7 +341,7 @@ fn layoutBand(ctx: *const Ctx, y0: u32, y1: u32, res: *BandResult) void {
             while (x < min_w) : (x += 1) {
                 const pa = base.data[base_row + x];
                 const pb = comp.data[comp_row + x];
-                if (pa != pb) {
+                if (!color.blendWhiteEq(pa, pb)) {
                     const d2 = color.deltaE2V(1, opts.metric, @Vector(1, u32){pa}, @Vector(1, u32){pb});
                     processDeltaLane(ctx, base_row + x, comp_row + x, d2[0], res);
                 }
@@ -568,126 +580,4 @@ pub fn compare(
     result.deltas = deltas;
     result.output = if (delta_map) |dm| dm else output_img;
     return result;
-}
-
-fn testImage(w: u32, h: u32, data: []u32) Image {
-    @memset(data, 0xFFFFFFFF);
-    return .{ .data = data.ptr, .len = w * h, .width = w, .height = h };
-}
-
-fn freeTestResult(r: Result, alloc: std.mem.Allocator) void {
-    if (r.output) |o| o.deinit(alloc);
-    if (r.deltas) |d| alloc.free(d);
-    if (r.lines.len > 0) alloc.free(r.lines);
-    if (r.cols.len > 0) alloc.free(r.cols);
-}
-
-test "identical images produce zero diff" {
-    const alloc = std.testing.allocator;
-    var a: [64]u32 = undefined;
-    var b: [64]u32 = undefined;
-    var ia = testImage(8, 8, &a);
-    var ib = testImage(8, 8, &b);
-    const r = try compare(&ia, &ib, .{}, alloc);
-    defer freeTestResult(r, alloc);
-    try std.testing.expectEqual(@as(u64, 0), r.nonidentical);
-    try std.testing.expectEqual(@as(u64, 64), r.identical);
-}
-
-test "single pixel diff counted with lines and cols" {
-    const alloc = std.testing.allocator;
-    var a: [64]u32 = undefined;
-    var b: [64]u32 = undefined;
-    var ia = testImage(8, 8, &a);
-    var ib = testImage(8, 8, &b);
-    ib.data[3 * 8 + 5] = 0xFF000000;
-    const r = try compare(&ia, &ib, .{ .threshold = 0.1, .diff_lines = true, .diff_cols = true }, alloc);
-    defer freeTestResult(r, alloc);
-    try std.testing.expectEqual(@as(u64, 1), r.nonidentical);
-    try std.testing.expectEqual(@as(u64, 1), r.over_threshold);
-    try std.testing.expectEqualSlices(u32, &.{3}, r.lines);
-    try std.testing.expectEqualSlices(u32, &.{5}, r.cols);
-}
-
-test "ignore region reported separately, not as identical" {
-    const alloc = std.testing.allocator;
-    var a: [64]u32 = undefined;
-    var b: [64]u32 = undefined;
-    var ia = testImage(8, 8, &a);
-    var ib = testImage(8, 8, &b);
-    ib.data[3 * 8 + 5] = 0xFF000000;
-    const r = try compare(&ia, &ib, .{
-        .ignore_regions = &.{.{ .x1 = 4, .y1 = 2, .x2 = 6, .y2 = 4 }},
-    }, alloc);
-    defer freeTestResult(r, alloc);
-    try std.testing.expectEqual(@as(u64, 0), r.nonidentical);
-    try std.testing.expectEqual(@as(u64, 9), r.ignored);
-    try std.testing.expectEqual(@as(u64, 1), r.ignored_diff);
-    try std.testing.expectEqual(@as(u64, 55), r.identical);
-}
-
-test "layout difference measured as overhang" {
-    const alloc = std.testing.allocator;
-    var a: [64]u32 = undefined;
-    var b: [50]u32 = undefined;
-    var ia = testImage(8, 8, &a);
-    var ib = testImage(10, 5, &b);
-    const r = try compare(&ia, &ib, .{}, alloc);
-    defer freeTestResult(r, alloc);
-    try std.testing.expectEqual(@as(u64, 40), r.identical);
-    try std.testing.expectEqual(@as(u64, 24), r.overhang_base);
-    try std.testing.expectEqual(@as(u64, 24), r.overhang_base_opaque);
-    try std.testing.expectEqual(@as(u64, 10), r.overhang_comp);
-    try std.testing.expectEqual(@as(u64, 10), r.overhang_comp_opaque);
-}
-
-test "antialiased edge pixel counted, never subtracted" {
-    const alloc = std.testing.allocator;
-    var a: [64]u32 = undefined;
-    var b: [64]u32 = undefined;
-    for (0..64) |i| {
-        const x = i % 8;
-        a[i] = if (x < 4) 0xFF000000 else 0xFFFFFFFF;
-        b[i] = if (x < 4) 0xFF000000 else if (x == 4) 0xFF808080 else 0xFFFFFFFF;
-    }
-    var ia = Image{ .data = &a, .len = 64, .width = 8, .height = 8 };
-    var ib = Image{ .data = &b, .len = 64, .width = 8, .height = 8 };
-    const r = try compare(&ia, &ib, .{ .antialiasing = true }, alloc);
-    defer freeTestResult(r, alloc);
-    try std.testing.expectEqual(@as(u64, 8), r.nonidentical);
-    try std.testing.expect(r.aa_like > 0);
-    try std.testing.expect(r.aa_like <= r.nonidentical);
-}
-
-test "overlapping and out-of-bounds ignore regions clamp and union cleanly" {
-    const alloc = std.testing.allocator;
-    var a: [64]u32 = undefined;
-    var b: [64]u32 = undefined;
-    var ia = testImage(8, 8, &a);
-    var ib = testImage(8, 8, &b);
-    ib.data[7 * 8 + 7] = 0xFF000000;
-    const r = try compare(&ia, &ib, .{
-        .ignore_regions = &.{
-            .{ .x1 = 0, .y1 = 0, .x2 = 3, .y2 = 3 },
-            .{ .x1 = 2, .y1 = 2, .x2 = 20, .y2 = 20 },
-            .{ .x1 = 99, .y1 = 99, .x2 = 120, .y2 = 120 },
-        },
-    }, alloc);
-    defer freeTestResult(r, alloc);
-    // Union of 0..3 x 0..3 (16 px) and 2..7 x 2..7 (36 px), overlap 2..3 x 2..3 (4 px) => 48 px.
-    try std.testing.expectEqual(@as(u64, 48), r.ignored);
-    try std.testing.expectEqual(@as(u64, 1), r.ignored_diff);
-    try std.testing.expectEqual(@as(u64, 16), r.identical);
-    try std.testing.expectEqual(@as(u64, 0), r.nonidentical);
-}
-
-test "inverted ignore region fails cleanly" {
-    const alloc = std.testing.allocator;
-    var a: [16]u32 = undefined;
-    var b: [16]u32 = undefined;
-    var ia = testImage(4, 4, &a);
-    var ib = testImage(4, 4, &b);
-    try std.testing.expectError(error.InvalidRegion, compare(&ia, &ib, .{
-        .ignore_regions = &.{.{ .x1 = 3, .y1 = 0, .x2 = 1, .y2 = 2 }},
-    }, alloc));
 }

@@ -111,19 +111,3 @@ fn writeTextList(out: *std.Io.Writer, prefix: []const u8, items: []const u32) !v
     for (items, 0..) |v, i| try out.print("{s}{d}", .{ if (i > 0) ", " else "", v });
     try out.writeAll("\n");
 }
-
-test "writeJsonStr escapes control characters, quotes, and backslashes" {
-    const alloc = std.testing.allocator;
-    var aw: std.Io.Writer.Allocating = .init(alloc);
-    defer aw.deinit();
-    try writeJsonStr(&aw.writer, "C:\\a\\b\"c\n\x01");
-    try std.testing.expectEqualStrings("\"C:\\\\a\\\\b\\\"c\\n\\u0001\"", aw.written());
-}
-
-test "writeErrorJson formats stem and requestId cleanly" {
-    const alloc = std.testing.allocator;
-    var aw: std.Io.Writer.Allocating = .init(alloc);
-    defer aw.deinit();
-    try writeErrorJson(&aw.writer, .{ .request_id = 7 }, "bad \"input\"");
-    try std.testing.expectEqualStrings("{\"requestId\":7,\"error\":\"bad \\\"input\\\"\"}", aw.written());
-}

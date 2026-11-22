@@ -1,5 +1,3 @@
-"""Zero-dependency stdio/subprocess transport for the `okdiff` CLI."""
-
 from __future__ import annotations
 
 from array import array
@@ -91,8 +89,6 @@ class ServerRequest(_ServerRequestBase, total=False):
 
 
 class OkdiffError(RuntimeError):
-    """Raised when launching `okdiff`, decoding JSON, or validating inputs fails."""
-
     def __init__(self, message: str, exit_code: int | None = None) -> None:
         super().__init__(message)
         self.exit_code = exit_code
@@ -100,8 +96,6 @@ class OkdiffError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class DeltaBin:
-    """Decoded `--delta-bin` little-endian `f32` grid (`NaN` where unmeasured)."""
-
     width: int
     height: int
     values: array
@@ -113,7 +107,6 @@ class DeltaBin:
 
 
 def resolve_binary(binary: PathLike | None = None) -> str:
-    """Locate `okdiff` via explicit path, `OKDIFF_BIN`, repo `zig-out/bin`, or `PATH`."""
     if binary is not None:
         return os.fspath(binary)
     if env_bin := os.environ.get("OKDIFF_BIN"):
@@ -140,17 +133,14 @@ def _run_json(cmd: list[str]) -> Any:
 
 
 def compare(base: PathLike, comp: PathLike, args: Sequence[str] = (), *, binary: PathLike | None = None) -> DiffReport:
-    """Run `okdiff <base> <comp> [out.png] [...args] --json` and return raw parsed JSON."""
     return _run_json([resolve_binary(binary), os.fspath(base), os.fspath(comp), *args])
 
 
 def compare_dir(dir_a: PathLike, dir_b: PathLike, args: Sequence[str] = (), *, binary: PathLike | None = None) -> DirReport:
-    """Run `okdiff <dir_a> <dir_b> [...args] --json` and return raw parsed JSON."""
     return _run_json([resolve_binary(binary), os.fspath(dir_a), os.fspath(dir_b), *args])
 
 
 def read_delta_bin(path: PathLike) -> DeltaBin:
-    """Decode a `--delta-bin` dump (`u32 w, h` little-endian + `w * h` `f32` values)."""
     raw = Path(path).read_bytes()
     if len(raw) < 8:
         raise OkdiffError(f"invalid delta binary: {len(raw)} bytes")
@@ -166,8 +156,6 @@ def read_delta_bin(path: PathLike) -> DeltaBin:
 
 
 class OkdiffServer:
-    """Persistent `okdiff --server` stdio NDJSON transport."""
-
     def __init__(self, args: Sequence[str] = (), *, binary: PathLike | None = None) -> None:
         bin_path = resolve_binary(binary)
         try:
@@ -181,7 +169,6 @@ class OkdiffServer:
         self._closed = False
 
     def compare(self, req: Mapping[str, Any]) -> DiffReport:
-        """Forward one NDJSON request directly to `--server` and return raw parsed JSON."""
         if self._closed or self._proc.poll() is not None or self._proc.stdin is None or self._proc.stdout is None:
             raise OkdiffError("okdiff server is closed")
         req_id = self._next_id

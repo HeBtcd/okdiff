@@ -6,7 +6,6 @@ build-backend = "setuptools.build_meta"
 name = "okdiff"
 version = "1.0.0"
 description = "Zero-dependency Python wrapper for okdiff SIMD Oklab pixel-measurement CLI"
-readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 keywords = ["okdiff", "oklab", "yiq", "odiff", "image-diff", "visual-regression", "png", "zig"]

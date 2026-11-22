@@ -13,8 +13,8 @@
   "types": "./bindings/okdiff.ts",
   "files": [
     "bindings/okdiff.ts",
-    "LICENSE",
-    "README.md"
+    "skills/okdiff/SKILL.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "node --test bindings/okdiff.test.ts"

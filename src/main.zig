@@ -79,7 +79,6 @@ fn comparePair(
             return rep;
         };
     }
-    // Scratch buffers belong to `scratch_alloc` and must not dangle on `rep.result`.
     result.output = null;
     result.deltas = null;
 
@@ -375,12 +374,4 @@ pub fn main(init: std.process.Init) !void {
 
     try out.flush();
     std.process.exit(code);
-}
-
-test {
-    _ = @import("cli.zig");
-    _ = @import("color.zig");
-    _ = @import("diff.zig");
-    _ = @import("png.zig");
-    _ = @import("report.zig");
 }

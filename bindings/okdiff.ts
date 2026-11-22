@@ -67,7 +67,6 @@ export class OkdiffError extends Error {
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const EXE = process.platform === "win32" ? "okdiff.exe" : "okdiff";
 
-/** Locate `okdiff` via explicit path, `OKDIFF_BIN`, repo `zig-out/bin`, or `PATH`. */
 export function resolveBinary(binary?: string): string {
   if (binary) return binary;
   if (process.env.OKDIFF_BIN) return process.env.OKDIFF_BIN;
@@ -105,11 +104,9 @@ function execAsync<T>(bin: string, args: readonly string[]): Promise<T> {
   });
 }
 
-/** Run `okdiff <base> <comp> [out.png] [...args] --json` asynchronously. */
 export const compare = (base: string, comp: string, args: readonly string[] = [], binary?: string): Promise<DiffReport> =>
   execAsync<DiffReport>(resolveBinary(binary), withJson([base, comp, ...args]));
 
-/** Run `okdiff <base> <comp> [out.png] [...args] --json` synchronously. */
 export function compareSync(base: string, comp: string, args: readonly string[] = [], binary?: string): DiffReport {
   const bin = resolveBinary(binary);
   const res = spawnSync(bin, withJson([base, comp, ...args]), { encoding: "utf8" });
@@ -117,7 +114,6 @@ export function compareSync(base: string, comp: string, args: readonly string[] 
   return parseJson<DiffReport>(res.stdout ?? "", res.stderr ?? "", res.status, bin);
 }
 
-/** Run `okdiff <dirA> <dirB> [...args] --json` asynchronously. */
 export const compareDir = (dirA: string, dirB: string, args: readonly string[] = [], binary?: string): Promise<DirReport> =>
   execAsync<DirReport>(resolveBinary(binary), withJson([dirA, dirB, ...args]));
 
@@ -130,11 +126,9 @@ function decodeDeltaBin(buf: Buffer): DeltaBin {
   return { width, height, data };
 }
 
-/** Decode a `--delta-bin` dump (`u32 w, h` little-endian + `f32` deltas). */
 export const readDeltaBin = async (filePath: string): Promise<DeltaBin> => decodeDeltaBin(await readFile(filePath));
 export const readDeltaBinSync = (filePath: string): DeltaBin => decodeDeltaBin(readFileSync(filePath));
 
-/** Persistent `okdiff --server` stdio NDJSON transport. */
 export class OkdiffServer {
   readonly #child: ChildProcessByStdio<Writable, Readable, Readable>;
   readonly #pending = new Map<number, { resolve: (v: DiffReport) => void; reject: (e: Error) => void }>();
@@ -190,7 +184,6 @@ export class OkdiffServer {
     });
   }
 
-  /** Forward one NDJSON request directly to `--server`. */
   compare(req: ServerRequest): Promise<DiffReport> {
     if (this.#closed || this.#child.exitCode !== null) return Promise.reject(new OkdiffError("okdiff server is closed"));
     const requestId = this.#nextId++;
@@ -200,7 +193,6 @@ export class OkdiffServer {
     });
   }
 
-  /** Gracefully shut down the `--server` process. */
   close(): Promise<void> {
     if (this.#closed) return Promise.resolve();
     this.#closed = true;

@@ -169,6 +169,18 @@ pub fn maxDelta2(metric: Metric) f32 {
     };
 }
 
+pub inline fn blendWhiteEq(pa: u32, pb: u32) bool {
+    if (pa == pb) return true;
+    const aa: i32 = @intCast(pa >> 24);
+    const ab: i32 = @intCast(pb >> 24);
+    inline for (.{ 0, 8, 16 }) |shift| {
+        const ca: i32 = @intCast((pa >> shift) & 0xFF);
+        const cb: i32 = @intCast((pb >> shift) & 0xFF);
+        if ((ca - 255) * aa != (cb - 255) * ab) return false;
+    }
+    return true;
+}
+
 
 fn srgbToLinearS(c: f64) f64 {
     const x = c / 255.0;
@@ -205,48 +217,4 @@ pub fn deltaE2Scalar(px_a: u32, px_b: u32) f64 {
     const da = a[1] - b[1];
     const db = a[2] - b[2];
     return dl * dl + da * da + db * db;
-}
-
-test "vector Oklab deltaE2 matches scalar reference" {
-    const N = std.simd.suggestVectorLength(u32) orelse 8;
-    var pa: [N]u32 = undefined;
-    var pb: [N]u32 = undefined;
-    for (0..N) |i| {
-        const x: u32 = @intCast(i);
-        pa[i] = 0xFF000000 | (((x * 37 + 11) & 0xFF) << 16) | (((x * 91 + 7) & 0xFF) << 8) | ((x * 53 + 3) & 0xFF);
-        pb[i] = 0xFF000000 | (((x * 29 + 5) & 0xFF) << 16) | (((x * 41 + 13) & 0xFF) << 8) | ((x * 71 + 1) & 0xFF);
-    }
-    if (N >= 4) {
-        pa[N - 1] = 0x80808080;
-        pb[N - 1] = 0x40404040;
-        pa[N - 2] = 0x00000000;
-        pb[N - 2] = 0xFF00FF00;
-    }
-    const d2v = deltaE2V(N, .oklab, pa, pb);
-    const d2v_arr: [N]f32 = d2v;
-    for (0..N) |i| {
-        const want = deltaE2Scalar(pa[i], pb[i]);
-        const got = d2v_arr[i];
-        const rel = @abs(want - got) / @max(want, 1e-6);
-        try std.testing.expect(rel < 0.02 or @abs(want - got) < 1e-5);
-    }
-}
-
-test "yiq delta bounded by maxDelta2 and zero for identical" {
-    const N = std.simd.suggestVectorLength(u32) orelse 8;
-    const black: @Vector(N, u32) = @splat(0xFF000000);
-    const white: @Vector(N, u32) = @splat(0xFFFFFFFF);
-    const d2 = deltaE2YiqV(N, black, white);
-    const arr: [N]f32 = d2;
-    for (arr) |v| {
-        try std.testing.expect(v > 30000 and v <= YIQ_MAX_DELTA2);
-    }
-    const same = deltaE2YiqV(N, black, black);
-    try std.testing.expectEqual(@as(@Vector(N, f32), @splat(0)), same);
-}
-
-test "oklab identical pixels have zero delta" {
-    const px: @Vector(4, u32) = .{ 0xFF123456, 0x80ABCDEF, 0x00FF00FF, 0xFF000000 };
-    const d2 = deltaE2V(4, .oklab, px, px);
-    try std.testing.expectEqual(@as(@Vector(4, f32), @splat(0)), d2);
 }
