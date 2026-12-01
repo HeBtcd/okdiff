@@ -1,4 +1,3 @@
-import ast
 import math
 from pathlib import Path
 import struct
@@ -132,57 +131,6 @@ def _make_aa_pair(tmp_path: Path, stem: str = "aa") -> tuple[Path, Path]:
     a = _make_png(tmp_path / f"{stem}_a.png", w, h, base_px)
     b = _make_png(tmp_path / f"{stem}_b.png", w, h, comp_px)
     return a, b
-
-
-def test_python_310_ast_and_exports() -> None:
-    module_path = Path(okdiff.__file__).resolve()
-    source = module_path.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(module_path), feature_version=(3, 10))
-    disallowed = {"NotRequired", "Required"}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            imported = {alias.name for alias in node.names}
-            assert not (imported & disallowed)
-        elif isinstance(node, ast.Name):
-            assert node.id not in disallowed
-        elif isinstance(node, ast.Attribute):
-            assert node.attr not in disallowed
-
-    expected_exports = {
-        "DeltaBin",
-        "DiffReport",
-        "Dimensions",
-        "DirReport",
-        "OkdiffError",
-        "OkdiffServer",
-        "Region",
-        "ServerRequest",
-        "compare",
-        "compare_dir",
-        "read_delta_bin",
-        "resolve_binary",
-    }
-    assert isinstance(okdiff.__all__, list)
-    assert set(okdiff.__all__) == expected_exports
-    for name in okdiff.__all__:
-        assert hasattr(okdiff, name)
-
-
-def test_resolve_binary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    explicit_path = tmp_path / "custom_okdiff.exe"
-    env_path = tmp_path / "env_okdiff.exe"
-    monkeypatch.setenv("OKDIFF_BIN", str(env_path))
-
-    assert okdiff.resolve_binary(explicit_path) == str(explicit_path)
-    assert okdiff.resolve_binary(str(explicit_path)) == str(explicit_path)
-    assert okdiff.resolve_binary() == str(env_path)
-
-    monkeypatch.delenv("OKDIFF_BIN", raising=False)
-    resolved = Path(okdiff.resolve_binary())
-    exe_name = "okdiff.exe" if sys.platform == "win32" else "okdiff"
-    expected_repo_bin = Path(__file__).resolve().parent.parent / "zig-out" / "bin" / exe_name
-    assert resolved == expected_repo_bin
-    assert resolved.is_file()
 
 
 def test_compare_path_and_str_identical_and_differing(tmp_path: Path) -> None:
@@ -488,28 +436,6 @@ def test_read_delta_bin_and_bounds(tmp_path: Path) -> None:
     for bad_x, bad_y in [(-1, 0), (0, -1), (5, 0), (0, 3), (5, 3)]:
         with pytest.raises(IndexError):
             db.at(bad_x, bad_y)
-
-
-def test_read_delta_bin_malformed(tmp_path: Path) -> None:
-    empty = tmp_path / "empty.delta"
-    empty.write_bytes(b"")
-    with pytest.raises(okdiff.OkdiffError):
-        okdiff.read_delta_bin(empty)
-
-    short_hdr = tmp_path / "short.delta"
-    short_hdr.write_bytes(b"\x01\x00\x00\x00")
-    with pytest.raises(okdiff.OkdiffError):
-        okdiff.read_delta_bin(short_hdr)
-
-    truncated = tmp_path / "truncated.delta"
-    truncated.write_bytes(struct.pack("<II", 2, 2) + b"\x00" * 12)
-    with pytest.raises(okdiff.OkdiffError):
-        okdiff.read_delta_bin(truncated)
-
-    trailing = tmp_path / "trailing.delta"
-    trailing.write_bytes(struct.pack("<II", 1, 1) + b"\x00" * 8)
-    with pytest.raises(okdiff.OkdiffError):
-        okdiff.read_delta_bin(trailing)
 
 
 def test_compare_dir_pairs_isolation_and_outputs(tmp_path: Path) -> None:

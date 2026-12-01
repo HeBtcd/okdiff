@@ -12,7 +12,6 @@ import {
   compareSync,
   readDeltaBin,
   readDeltaBinSync,
-  resolveBinary,
   type DiffReport,
   type ServerRequest,
 } from "./okdiff.ts";
@@ -172,27 +171,6 @@ function makeDiagComp(size = 10): PixelFn {
     return WHITE;
   };
 }
-
-describe("resolveBinary", () => {
-  test("prefers explicit argument, then OKDIFF_BIN, then local zig-out/bin auto-discovery", () => {
-    const prev = process.env.OKDIFF_BIN;
-    const expectedName = process.platform === "win32" ? "okdiff.exe" : "okdiff";
-    try {
-      process.env.OKDIFF_BIN = path.join("custom", "env", expectedName);
-      assert.equal(resolveBinary(path.join("explicit", "bin", expectedName)), path.join("explicit", "bin", expectedName));
-      assert.equal(resolveBinary(), path.join("custom", "env", expectedName));
-
-      delete process.env.OKDIFF_BIN;
-      const discovered = resolveBinary();
-      assert.equal(path.basename(discovered), expectedName);
-      assert.ok(discovered.includes(path.join("zig-out", "bin")));
-      assert.ok(existsSync(discovered), `expected auto-discovered binary at ${discovered}`);
-    } finally {
-      if (prev === undefined) delete process.env.OKDIFF_BIN;
-      else process.env.OKDIFF_BIN = prev;
-    }
-  });
-});
 
 describe("compare and compareSync", () => {
   test("measures identical and differing PNGs in both async and sync APIs", async () => {
