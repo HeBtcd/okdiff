@@ -20,6 +20,7 @@ Zero-dependency Zig 0.17 SIMD PNG pixel-measurement CLI and stdio NDJSON `--serv
 - Exit `0` after measurement (even when pixels differ); exit `2` on usage, I/O, or PNG decode errors.
 - Supports non-interlaced PNG color types `0/2/3/4/6` (1/2/4/8/16-bit high byte), alpha-blended onto `#ffffff` before diffing.
 - `-c, --crop <x1:y1-x2:y2>` (or `crop: {x1, y1, x2, y2}` in `--server`) uses inclusive 0-based coordinates (`x1 <= x2`, `y1 <= y2`) applied to both images before comparison.
+- `--trace <frames_dir> [out.png]` runs streaming SIMD temporal motion-exposure across sorted PNG frames: integrates decayed Oklab step/background-deviation energy into a cyan-to-warm trail PNG, paints repeated sign reversals (`--reversals <n>`) red, amplifies subtle motion via `--gain <f>`, and optionally dumps the `f32` energy field with `--delta-bin`.
 - `--json` emits structured counts; `--delta-bin <path>` writes `u32 w, h` LE + `w*h` `f32` LE normalized deltas (`NaN` where ignored or `base` overhangs); `--server` handles stdio NDJSON requests (`{"command":"close"}` to exit).
 
 ## Build & Test

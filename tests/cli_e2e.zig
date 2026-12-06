@@ -2187,3 +2187,217 @@ test "cli and server --crop inclusive bounds, outputs, delta-bin, ignore, and ou
     const term = try child.wait(io);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, term);
 }
+
+const TraceJson = struct {
+    stem: ?[]const u8 = null,
+    requestId: ?u64 = null,
+    frames: ?u32 = null,
+    w: ?u32 = null,
+    h: ?u32 = null,
+    activePixels: ?u64 = null,
+    reversalPixels: ?u64 = null,
+    maxReversals: ?u16 = null,
+    maxEnergy: ?f64 = null,
+    meanEnergy: ?f64 = null,
+    @"error": ?[]const u8 = null,
+};
+
+test "trace mode: static frames, moving trail, subtle gain, reversals, and server trace" {
+    const io = std.testing.io;
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const root = try tmp.dir.realPathFileAlloc(io, ".", alloc);
+    defer alloc.free(root);
+
+    // 1) Static sequence -> 0 active pixels, 0 reversals
+    try tmp.dir.createDirPath(io, "static_seq");
+    var static_dir = try tmp.dir.openDir(io, "static_seq", .{});
+    defer static_dir.close(io);
+    const W: u32 = 12;
+    const H: u32 = 6;
+    var px_buf: [W * H][4]u8 = undefined;
+    for (&px_buf) |*p| p.* = .{ 30, 34, 40, 255 };
+    for (0..4) |f| {
+        const bytes = try encodeRgba8(alloc, W, H, &px_buf);
+        defer alloc.free(bytes);
+        const name = try std.fmt.allocPrint(alloc, "f_{d:0>3}.png", .{f});
+        defer alloc.free(name);
+        try writeFileBytes(io, static_dir, name, bytes);
+    }
+    const p_static = try joinPath(alloc, &.{ root, "static_seq" });
+    defer alloc.free(p_static);
+    {
+        const res = try runOkdiff(alloc, io, &.{ "--trace", p_static, "--json" });
+        defer alloc.free(res.stdout);
+        defer alloc.free(res.stderr);
+        try expectExited(res, 0);
+        const parsed = try std.json.parseFromSlice(TraceJson, alloc, std.mem.trimEnd(u8, res.stdout, "\r\n"), .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try std.testing.expectEqual(@as(u32, 4), parsed.value.frames.?);
+        try std.testing.expectEqual(@as(u64, 0), parsed.value.activePixels.?);
+        try std.testing.expectEqual(@as(u64, 0), parsed.value.reversalPixels.?);
+        try std.testing.expectEqual(@as(u16, 0), parsed.value.maxReversals.?);
+    }
+
+    // 2) Moving dot across 10 frames -> chromatic trail (cyan -> warm), 0 reversals, delta-bin written
+    try tmp.dir.createDirPath(io, "move_seq");
+    var move_dir = try tmp.dir.openDir(io, "move_seq", .{});
+    defer move_dir.close(io);
+    for (0..10) |f| {
+        for (&px_buf) |*p| p.* = .{ 20, 24, 30, 255 };
+        px_buf[2 * W + f + 1] = .{ 240, 240, 240, 255 };
+        const bytes = try encodeRgba8(alloc, W, H, &px_buf);
+        defer alloc.free(bytes);
+        const name = try std.fmt.allocPrint(alloc, "f_{d:0>3}.png", .{f});
+        defer alloc.free(name);
+        try writeFileBytes(io, move_dir, name, bytes);
+    }
+    const p_move = try joinPath(alloc, &.{ root, "move_seq" });
+    defer alloc.free(p_move);
+    const p_move_out = try joinPath(alloc, &.{ root, "move_trail.png" });
+    defer alloc.free(p_move_out);
+    const p_move_bin = try joinPath(alloc, &.{ root, "move_energy.bin" });
+    defer alloc.free(p_move_bin);
+    {
+        const res = try runOkdiff(alloc, io, &.{ "--trace", p_move, p_move_out, "--delta-bin", p_move_bin, "--json" });
+        defer alloc.free(res.stdout);
+        defer alloc.free(res.stderr);
+        try expectExited(res, 0);
+        const parsed = try std.json.parseFromSlice(TraceJson, alloc, std.mem.trimEnd(u8, res.stdout, "\r\n"), .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try std.testing.expectEqual(@as(u32, 10), parsed.value.frames.?);
+        try std.testing.expect(parsed.value.activePixels.? >= 10);
+        try std.testing.expectEqual(@as(u64, 0), parsed.value.reversalPixels.?);
+        try std.testing.expect(parsed.value.maxEnergy.? > 0.1);
+
+        const out_bytes = try tmp.dir.readFileAlloc(io, "move_trail.png", alloc, .limited(1024 * 1024));
+        defer alloc.free(out_bytes);
+        const decoded = try decodePng(alloc, out_bytes);
+        defer decoded.deinit(alloc);
+        const early_px = decoded.pixelAt(2, 2);
+        const late_px = decoded.pixelAt(9, 2);
+        try std.testing.expect(early_px[2] > early_px[0]); // early trail biased cyan (B > R)
+        try std.testing.expect(late_px[0] > late_px[2]); // late trail biased warm (R > B)
+
+        const bin_bytes = try tmp.dir.readFileAlloc(io, "move_energy.bin", alloc, .limited(1024 * 1024));
+        defer alloc.free(bin_bytes);
+        try std.testing.expectEqual(@as(usize, 8 + W * H * 4), bin_bytes.len);
+        const bw = std.mem.readInt(u32, bin_bytes[0..4], .little);
+        const bh = std.mem.readInt(u32, bin_bytes[4..8], .little);
+        try std.testing.expectEqual(W, bw);
+        try std.testing.expectEqual(H, bh);
+    }
+
+    // 3) Subtle low-contrast motion exposed by high --gain
+    try tmp.dir.createDirPath(io, "subtle_seq");
+    var subtle_dir = try tmp.dir.openDir(io, "subtle_seq", .{});
+    defer subtle_dir.close(io);
+    for (0..8) |f| {
+        for (&px_buf) |*p| p.* = .{ 120, 120, 120, 255 };
+        px_buf[3 * W + f + 1] = .{ 125, 125, 125, 255 };
+        const bytes = try encodeRgba8(alloc, W, H, &px_buf);
+        defer alloc.free(bytes);
+        const name = try std.fmt.allocPrint(alloc, "f_{d:0>3}.png", .{f});
+        defer alloc.free(name);
+        try writeFileBytes(io, subtle_dir, name, bytes);
+    }
+    const p_subtle = try joinPath(alloc, &.{ root, "subtle_seq" });
+    defer alloc.free(p_subtle);
+    const p_subtle_out = try joinPath(alloc, &.{ root, "subtle_trail.png" });
+    defer alloc.free(p_subtle_out);
+    {
+        const res = try runOkdiff(alloc, io, &.{ "--trace", p_subtle, p_subtle_out, "--gain", "40", "--bg-dim", "0.1", "--json" });
+        defer alloc.free(res.stdout);
+        defer alloc.free(res.stderr);
+        try expectExited(res, 0);
+        const parsed = try std.json.parseFromSlice(TraceJson, alloc, std.mem.trimEnd(u8, res.stdout, "\r\n"), .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try std.testing.expect(parsed.value.activePixels.? >= 7);
+
+        const out_bytes = try tmp.dir.readFileAlloc(io, "subtle_trail.png", alloc, .limited(1024 * 1024));
+        defer alloc.free(out_bytes);
+        const decoded = try decodePng(alloc, out_bytes);
+        defer decoded.deinit(alloc);
+        const hit_px = decoded.pixelAt(5, 3);
+        const bg_px = decoded.pixelAt(0, 0);
+        try std.testing.expect(@as(u16, hit_px[0]) + hit_px[1] + hit_px[2] > @as(u16, bg_px[0]) + bg_px[1] + bg_px[2] + 60);
+    }
+
+    // 4) Repeated jitter/reversal pixel -> reversalPixels > 0 painted red
+    try tmp.dir.createDirPath(io, "rev_seq");
+    var rev_dir = try tmp.dir.openDir(io, "rev_seq", .{});
+    defer rev_dir.close(io);
+    for (0..8) |f| {
+        for (&px_buf) |*p| p.* = .{ 30, 30, 30, 255 };
+        if (f % 2 == 1) px_buf[1 * W + 4] = .{ 230, 230, 230, 255 };
+        const bytes = try encodeRgba8(alloc, W, H, &px_buf);
+        defer alloc.free(bytes);
+        const name = try std.fmt.allocPrint(alloc, "f_{d:0>3}.png", .{f});
+        defer alloc.free(name);
+        try writeFileBytes(io, rev_dir, name, bytes);
+    }
+    const p_rev = try joinPath(alloc, &.{ root, "rev_seq" });
+    defer alloc.free(p_rev);
+    const p_rev_out = try joinPath(alloc, &.{ root, "rev_trail.png" });
+    defer alloc.free(p_rev_out);
+    {
+        const res = try runOkdiff(alloc, io, &.{ "--trace", p_rev, p_rev_out, "--reversals", "2", "--json" });
+        defer alloc.free(res.stdout);
+        defer alloc.free(res.stderr);
+        try expectExited(res, 0);
+        const parsed = try std.json.parseFromSlice(TraceJson, alloc, std.mem.trimEnd(u8, res.stdout, "\r\n"), .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try std.testing.expect(parsed.value.reversalPixels.? >= 1);
+        try std.testing.expect(parsed.value.maxReversals.? >= 4);
+
+        const out_bytes = try tmp.dir.readFileAlloc(io, "rev_trail.png", alloc, .limited(1024 * 1024));
+        defer alloc.free(out_bytes);
+        const decoded = try decodePng(alloc, out_bytes);
+        defer decoded.deinit(alloc);
+        const rpx = decoded.pixelAt(4, 1);
+        try std.testing.expect(rpx[0] > 180 and rpx[0] > rpx[1] + 80 and rpx[0] > rpx[2] + 80);
+    }
+
+    // 5) --server command: "trace"
+    {
+        var srv = try std.process.spawn(io, .{
+            .argv = &.{ build_options.bin_path, "--server" },
+            .stdin = .pipe,
+            .stdout = .pipe,
+            .stderr = .pipe,
+        });
+        errdefer srv.kill(io);
+
+        var srv_buf: [8192]u8 = undefined;
+        var srv_reader = srv.stdout.?.reader(io, &srv_buf);
+        const srv_out = try joinPath(alloc, &.{ root, "srv_trail.png" });
+        defer alloc.free(srv_out);
+
+        const Req = struct {
+            requestId: u64 = 77,
+            command: []const u8 = "trace",
+            dir: []const u8,
+            out: []const u8,
+            gain: f64 = 4.0,
+        };
+        const req_json = try std.json.Stringify.valueAlloc(alloc, Req{ .dir = p_move, .out = srv_out }, .{});
+        defer alloc.free(req_json);
+        const req_line = try std.fmt.allocPrint(alloc, "{s}\n", .{req_json});
+        defer alloc.free(req_line);
+        try srv.stdin.?.writeStreamingAll(io, req_line);
+        const resp = try readServerLine(&srv_reader.interface);
+        const parsed = try std.json.parseFromSlice(TraceJson, alloc, resp, .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try std.testing.expectEqual(@as(u64, 77), parsed.value.requestId.?);
+        try std.testing.expectEqual(@as(u32, 10), parsed.value.frames.?);
+        try std.testing.expect(parsed.value.activePixels.? >= 10);
+
+        try srv.stdin.?.writeStreamingAll(io, "{\"command\":\"close\"}\n");
+        srv.stdin.?.close(io);
+        srv.stdin = null;
+        const srv_term = try srv.wait(io);
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, srv_term);
+    }
+}

@@ -25,6 +25,11 @@ pub const Config = struct {
     delta_bin: ?[]const u8 = null,
     threads: u32 = 0,
     server: bool = false,
+    trace: bool = false,
+    trace_gain: f32 = 4.0,
+    trace_decay: f32 = 0.90,
+    trace_reversals: u16 = 2,
+    trace_bg_dim: f32 = 0.25,
     png_level: flate.Compress.Options = flate.Compress.Options.fastest,
 
     pub fn init(allocator: std.mem.Allocator) Config {
@@ -43,6 +48,7 @@ pub fn printUsage(w: *std.Io.Writer) !void {
         \\usage:
         \\  okdiff <base.png> <comp.png> [out.png] [options]
         \\  okdiff <dirA> <dirB> --diff-dir <outdir> [options]
+        \\  okdiff --trace <frames_dir> [out.png] [options]
         \\
         \\options:
         \\  -t, --threshold <f>     count pixels with delta > t (metric units);
@@ -67,6 +73,11 @@ pub fn printUsage(w: *std.Io.Writer) !void {
         \\      --png-level <1-9>   zlib effort for output image (default 1)
         \\      --json              machine-readable output
         \\      --server            JSON-lines server mode on stdio
+        \\      --trace             temporal motion-exposure over sorted PNG frames
+        \\      --gain <f>          motion trail intensity gain (default 4.0)
+        \\      --decay <f>         per-frame energy decay in 0..1 (default 0.90)
+        \\      --reversals <n>     reversal count threshold painted red (default 2)
+        \\      --bg-dim <f>        background brightness factor in 0..1 (default 0.25)
         \\  -h, --help              this help
         \\      --version           print version
         \\
@@ -366,12 +377,85 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8, err_w
             i += 1;
             continue;
         }
+        if (std.mem.eql(u8, arg, "--trace")) {
+            cfg.trace = true;
+            i += 1;
+            continue;
+        }
+
+        const gn_m = matchOpt(args, &i, "--gain", null);
+        if (gn_m != .none) {
+            const raw = try requireOpt(gn_m, "--gain", err_w);
+            const v = parseFiniteNonNeg(raw) orelse {
+                try err_w.print("error: bad --gain '{s}'\n", .{raw});
+                return error.Usage;
+            };
+            if (v == 0.0) {
+                try err_w.print("error: --gain must be > 0, got '{s}'\n", .{raw});
+                return error.Usage;
+            }
+            cfg.trace_gain = @floatCast(v);
+            continue;
+        }
+
+        const dc2_m = matchOpt(args, &i, "--decay", null);
+        if (dc2_m != .none) {
+            const raw = try requireOpt(dc2_m, "--decay", err_w);
+            const v = parseFiniteNonNeg(raw) orelse {
+                try err_w.print("error: bad --decay '{s}'\n", .{raw});
+                return error.Usage;
+            };
+            if (v > 1.0) {
+                try err_w.print("error: --decay must be in 0..1, got '{s}'\n", .{raw});
+                return error.Usage;
+            }
+            cfg.trace_decay = @floatCast(v);
+            continue;
+        }
+
+        const rv_m = matchOpt(args, &i, "--reversals", null);
+        if (rv_m != .none) {
+            const v = try requireOpt(rv_m, "--reversals", err_w);
+            cfg.trace_reversals = std.fmt.parseInt(u16, v, 10) catch {
+                try err_w.print("error: bad --reversals '{s}'\n", .{v});
+                return error.Usage;
+            };
+            continue;
+        }
+
+        const bd_m = matchOpt(args, &i, "--bg-dim", null);
+        if (bd_m != .none) {
+            const raw = try requireOpt(bd_m, "--bg-dim", err_w);
+            const v = parseFiniteNonNeg(raw) orelse {
+                try err_w.print("error: bad --bg-dim '{s}'\n", .{raw});
+                return error.Usage;
+            };
+            if (v > 1.0) {
+                try err_w.print("error: --bg-dim must be in 0..1, got '{s}'\n", .{raw});
+                return error.Usage;
+            }
+            cfg.trace_bg_dim = @floatCast(v);
+            continue;
+        }
 
         try err_w.print("error: unknown option '{s}'\n", .{arg});
         return error.Usage;
     }
 
-    if (!cfg.server and positional < 2) {
+    if (cfg.trace) {
+        if (positional == 0) {
+            try err_w.writeAll("error: frame directory required for --trace\n");
+            return error.Usage;
+        }
+        if (positional > 2) {
+            try err_w.writeAll("error: too many positional arguments for --trace\n");
+            return error.Usage;
+        }
+        if (positional == 2 and cfg.diff_out == null) {
+            cfg.diff_out = cfg.b;
+            cfg.b = "";
+        }
+    } else if (!cfg.server and positional < 2) {
         try err_w.writeAll("error: two inputs required\n");
         return error.Usage;
     }

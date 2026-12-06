@@ -444,7 +444,7 @@ fn BandTask(comptime layout: bool) type {
     };
 }
 
-fn cropImage(img: *const Image, r: Region, allocator: std.mem.Allocator) !Image {
+pub fn cropImage(img: *const Image, r: Region, allocator: std.mem.Allocator) !Image {
     const w: u32 = r.x2 - r.x1 + 1;
     const h: u32 = r.y2 - r.y1 + 1;
     const len: usize = @as(usize, w) * h;

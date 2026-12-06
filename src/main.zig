@@ -4,6 +4,7 @@ const diff_mod = @import("diff.zig");
 const io_mod = @import("io.zig");
 const report = @import("report.zig");
 const server = @import("server.zig");
+const trace_mod = @import("trace.zig");
 
 const PairReport = struct {
     stem: []const u8 = "",
@@ -113,6 +114,83 @@ fn collectPngs(allocator: std.mem.Allocator, io: std.Io, dir_path: []const u8, m
 
 fn lessStr(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
+}
+
+pub fn collectSortedPngPaths(allocator: std.mem.Allocator, io: std.Io, dir_path: []const u8) ![]const []const u8 {
+    var map = std.StringHashMap([]const u8).init(allocator);
+    defer map.deinit();
+    try collectPngs(allocator, io, dir_path, &map);
+
+    var names = std.array_list.Managed([]const u8).init(allocator);
+    defer names.deinit();
+    var it = map.keyIterator();
+    while (it.next()) |k| try names.append(k.*);
+    std.mem.sort([]const u8, names.items, {}, lessStr);
+
+    const out = try allocator.alloc([]const u8, names.items.len);
+    for (names.items, 0..) |name, idx| {
+        out[idx] = map.get(name).?;
+    }
+    return out;
+}
+
+fn traceMode(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    out: *std.Io.Writer,
+    err_w: *std.Io.Writer,
+    cfg: *const cli.Config,
+) !u8 {
+    if (!isDirectory(io, cfg.a)) {
+        try err_w.writeAll("error: --trace input must be a directory of PNG frames\n");
+        try err_w.flush();
+        return 2;
+    }
+    const paths = collectSortedPngPaths(allocator, io, cfg.a) catch |e| {
+        try err_w.print("error: {s}\n", .{@errorName(e)});
+        try err_w.flush();
+        return 2;
+    };
+    const want_out = cfg.diff_out != null and cfg.output_mode != null;
+    const opts = trace_mod.Options{
+        .metric = cfg.metric,
+        .threshold = cfg.threshold orelse 0.004,
+        .decay = cfg.trace_decay,
+        .gain = cfg.trace_gain,
+        .min_reversals = cfg.trace_reversals,
+        .bg_dim = cfg.trace_bg_dim,
+        .crop = cfg.crop,
+        .output = want_out,
+        .delta_dump = cfg.delta_bin != null,
+    };
+    const res = trace_mod.run(allocator, io, paths, opts) catch |e| {
+        try err_w.print("error: {s}\n", .{@errorName(e)});
+        try err_w.flush();
+        return 2;
+    };
+    if (want_out) {
+        if (res.output) |out_img| {
+            io_mod.savePng(allocator, io, out_img, cfg.diff_out.?, cfg.png_level) catch |e| {
+                try err_w.print("error: {s}\n", .{@errorName(e)});
+                try err_w.flush();
+                return 2;
+            };
+        }
+    }
+    if (cfg.delta_bin) |p| {
+        io_mod.saveDeltaBin(io, res.energies.?, res.width, res.height, p) catch |e| {
+            try err_w.print("error: {s}\n", .{@errorName(e)});
+            try err_w.flush();
+            return 2;
+        };
+    }
+    if (cfg.json) {
+        try report.writeTraceJson(out, .{ .stem = cfg.a }, res);
+        try out.writeAll("\n");
+    } else {
+        try report.writeTraceText(out, cfg.a, res);
+    }
+    return 0;
 }
 
 fn dirMode(
@@ -324,6 +402,12 @@ pub fn main(init: std.process.Init) !void {
         try server.run(io, out, &cfg);
         try out.flush();
         return;
+    }
+
+    if (cfg.trace) {
+        const code = try traceMode(arena, io, out, err_w, &cfg);
+        try out.flush();
+        std.process.exit(code);
     }
 
     const a_dir = isDirectory(io, cfg.a);

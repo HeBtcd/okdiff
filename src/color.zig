@@ -75,7 +75,7 @@ fn srgbToLinearV(comptime N: usize, x: @Vector(N, f32)) @Vector(N, f32) {
     return @select(f32, x * inv255 <= @as(@Vector(N, f32), @splat(0.04045)), lo, hi);
 }
 
-fn toLabV(comptime N: usize, px: @Vector(N, u32)) [3]@Vector(N, f32) {
+pub fn toLabV(comptime N: usize, px: @Vector(N, u32)) [3]@Vector(N, f32) {
     const bmask: @Vector(N, u32) = @splat(0xFF);
     const c_r: @Vector(N, f32) = @floatFromInt(px & bmask);
     const c_g: @Vector(N, f32) = @floatFromInt((px >> @splat(8)) & bmask);
@@ -139,7 +139,7 @@ pub fn deltaE2YiqV(comptime N: usize, pa: @Vector(N, u32), pb: @Vector(N, u32)) 
         dq * dq * @as(@Vector(N, f32), @splat(0.1957));
 }
 
-fn yiqOf(comptime N: usize, px: @Vector(N, u32), bmask: @Vector(N, u32), white: @Vector(N, f32)) struct { @Vector(N, f32), @Vector(N, f32), @Vector(N, f32) } {
+pub fn yiqOf(comptime N: usize, px: @Vector(N, u32), bmask: @Vector(N, u32), white: @Vector(N, f32)) struct { @Vector(N, f32), @Vector(N, f32), @Vector(N, f32) } {
     const c_r: @Vector(N, f32) = @floatFromInt(px & bmask);
     const c_g: @Vector(N, f32) = @floatFromInt((px >> @splat(8)) & bmask);
     const c_b: @Vector(N, f32) = @floatFromInt((px >> @splat(16)) & bmask);

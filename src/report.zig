@@ -1,5 +1,6 @@
 const std = @import("std");
 const diff = @import("diff.zig");
+const trace_mod = @import("trace.zig");
 
 pub const Meta = struct {
     stem: ?[]const u8 = null,
@@ -110,4 +111,20 @@ fn writeTextList(out: *std.Io.Writer, prefix: []const u8, items: []const u32) !v
     try out.writeAll(prefix);
     for (items, 0..) |v, i| try out.print("{s}{d}", .{ if (i > 0) ", " else "", v });
     try out.writeAll("\n");
+}
+
+pub fn writeTraceJson(out: *std.Io.Writer, meta: Meta, r: trace_mod.Result) !void {
+    try out.writeAll("{");
+    if (try writeMetaPrefix(out, meta)) try out.writeAll(",");
+    try out.print(
+        "\"frames\":{d},\"w\":{d},\"h\":{d},\"activePixels\":{d},\"reversalPixels\":{d},\"maxReversals\":{d},\"maxEnergy\":{d:.6},\"meanEnergy\":{d:.6}}}",
+        .{ r.frames, r.width, r.height, r.active_pixels, r.reversal_pixels, r.max_reversals, r.max_energy, r.mean_energy },
+    );
+}
+
+pub fn writeTraceText(out: *std.Io.Writer, dir: []const u8, r: trace_mod.Result) !void {
+    try out.print(
+        "{s} frames={d} size={d}x{d} active={d} reversals={d} maxRev={d} maxEnergy={d:.4} meanEnergy={d:.6}\n",
+        .{ dir, r.frames, r.width, r.height, r.active_pixels, r.reversal_pixels, r.max_reversals, r.max_energy, r.mean_energy },
+    );
 }

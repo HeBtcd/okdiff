@@ -4,6 +4,8 @@ const color = @import("color.zig");
 const io_mod = @import("io.zig");
 const cli = @import("cli.zig");
 const report = @import("report.zig");
+const trace_mod = @import("trace.zig");
+const main_mod = @import("main.zig");
 
 const Request = struct {
     requestId: i64 = 0,
@@ -24,6 +26,13 @@ const Request = struct {
     deltaBin: ?[]const u8 = null,
     crop: ?diff_mod.Region = null,
     ignoreRegions: ?[]const diff_mod.Region = null,
+    dir: ?[]const u8 = null,
+    frames: ?[]const []const u8 = null,
+    out: ?[]const u8 = null,
+    gain: ?f64 = null,
+    decay: ?f64 = null,
+    reversals: ?u16 = null,
+    bgDim: ?f64 = null,
 };
 
 pub fn run(io: std.Io, out: *std.Io.Writer, cfg: *const cli.Config) !void {
@@ -55,6 +64,12 @@ pub fn run(io: std.Io, out: *std.Io.Writer, cfg: *const cli.Config) !void {
 
         if (req.command) |cmd| {
             if (std.mem.eql(u8, cmd, "close") or std.mem.eql(u8, cmd, "exit")) break;
+            if (std.mem.eql(u8, cmd, "trace")) {
+                handleTraceRequest(io, out, arena, req, cfg) catch |e| {
+                    try respondError(out, .{ .request_id = req.requestId }, @errorName(e));
+                };
+                continue;
+            }
         }
 
         const id_meta = report.Meta{ .request_id = req.requestId };
@@ -175,6 +190,90 @@ fn handleRequest(
         opts.antialiasing,
         result,
     );
+    try out.writeAll("\n");
+    try out.flush();
+}
+
+fn handleTraceRequest(
+    io: std.Io,
+    out: *std.Io.Writer,
+    arena: std.mem.Allocator,
+    req: Request,
+    cfg: *const cli.Config,
+) !void {
+    const id_meta = report.Meta{ .request_id = req.requestId };
+    const paths: []const []const u8 = if (req.frames) |fs|
+        fs
+    else if (req.dir) |dir_path|
+        try main_mod.collectSortedPngPaths(arena, io, dir_path)
+    else {
+        try respondError(out, id_meta, "missing dir or frames");
+        return;
+    };
+
+    const metric: color.Metric = if (req.metric) |m|
+        color.parseMetric(m) orelse {
+            try respondError(out, id_meta, "unknown metric");
+            return;
+        }
+    else
+        cfg.metric;
+
+    const gain: f32 = if (req.gain) |g| blk: {
+        if (!std.math.isFinite(g) or g <= 0.0) {
+            try respondError(out, id_meta, "bad gain");
+            return;
+        }
+        break :blk @floatCast(g);
+    } else cfg.trace_gain;
+
+    const decay: f32 = if (req.decay) |d| blk: {
+        if (!std.math.isFinite(d) or d < 0.0 or d > 1.0) {
+            try respondError(out, id_meta, "bad decay");
+            return;
+        }
+        break :blk @floatCast(d);
+    } else cfg.trace_decay;
+
+    const bg_dim: f32 = if (req.bgDim) |b| blk: {
+        if (!std.math.isFinite(b) or b < 0.0 or b > 1.0) {
+            try respondError(out, id_meta, "bad bgDim");
+            return;
+        }
+        break :blk @floatCast(b);
+    } else cfg.trace_bg_dim;
+
+    if (req.threshold) |t| {
+        if (!std.math.isFinite(t) or t < 0.0) {
+            try respondError(out, id_meta, "bad threshold");
+            return;
+        }
+    }
+
+    const out_path = req.out orelse req.diff;
+    const opts = trace_mod.Options{
+        .metric = metric,
+        .threshold = if (req.threshold) |t| @floatCast(t) else (cfg.threshold orelse 0.004),
+        .decay = decay,
+        .gain = gain,
+        .min_reversals = req.reversals orelse cfg.trace_reversals,
+        .bg_dim = bg_dim,
+        .crop = req.crop orelse cfg.crop,
+        .output = out_path != null,
+        .delta_dump = req.deltaBin != null,
+    };
+
+    const res = try trace_mod.run(arena, io, paths, opts);
+    if (out_path) |p| {
+        if (res.output) |out_img| {
+            try io_mod.savePng(arena, io, out_img, p, cfg.png_level);
+        }
+    }
+    if (req.deltaBin) |p| {
+        try io_mod.saveDeltaBin(io, res.energies.?, res.width, res.height, p);
+    }
+
+    try report.writeTraceJson(out, id_meta, res);
     try out.writeAll("\n");
     try out.flush();
 }
