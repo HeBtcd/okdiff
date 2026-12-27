@@ -2,11 +2,11 @@
 
 [English](README.md) / [简体中文](README.zh-CN.md)
 
-Zero-dependency Zig 0.17 SIMD CLI that compares PNGs and builds motion trails.
+Zero-dependency Zig 0.17 SIMD PNG diff CLI: Oklab deltaE, YIQ metric, motion-trail accumulation, JSON/`f32` output, and stdio `--server`.
 
-* Compares PNG pairs or dirs via Oklab or YIQ (`--metric yiq`), plus `--crop`, `--ignore`, and `--aa`
-* Writes masks, overlays, delta maps, `f32` `--delta-bin` dumps, and `--json` counts (`exit 0` or `2`)
-* Builds `--trace` motion trails (`activePixels`, `reversalPixels`) and runs a stdio `--server`
+* Pair/directory PNG diff with Oklab or `--metric yiq`, `--crop`, `--ignore`, and `--aa`
+* Outputs binary masks, overlays, delta maps, `f32` `--delta-bin`, and `--json` counts (`exit 0` / `2`)
+* `--trace` temporal accumulation (`activePixels`, `reversalPixels`); stdio `--server`
 
 | Baseline | Changed | Oklab at `-t 0.08` |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Zero-dependency Zig 0.17 SIMD CLI that compares PNGs and builds motion trails.
 
 ## Getting Started
 
-Requires Zig 0.17 (Node.js 22.18+ or Python 3.10+ for bindings):
+Zig 0.17 (bindings: Node.js 22.18+ or Python 3.10+):
 
 ```sh
 zig build -Doptimize=ReleaseFast && zig build test -Doptimize=ReleaseFast
